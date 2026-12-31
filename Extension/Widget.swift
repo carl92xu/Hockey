@@ -60,8 +60,11 @@ struct Provider: TimelineProvider {
         [$0.startTimeUTC, $0.startTimeUTC.addingTimeInterval(9900)]
       }.filter { $0 > now }.sorted()
       let midnight = east.startOfDay(for: now).addingTimeInterval(86400)
-      let retry = clubs.contains { (s.schedules[$0] ?? []).isEmpty || s.list($0).contains { $0.live || $0.startTimeUTC <= now } }
-      let next = min(dates.first ?? midnight, midnight, now.addingTimeInterval(retry ? 900 : 43200))
+      let live = clubs.contains { s.list($0).contains { $0.live } }
+      let retry = clubs.contains { (s.schedules[$0] ?? []).isEmpty || s.list($0).contains { $0.startTimeUTC <= now } }
+      // Start the minute after fetching so the snapshot's 60-second freshness check can pass.
+      let reload = live ? Date().addingTimeInterval(60) : now.addingTimeInterval(retry ? 900 : 43200)
+      let next = min(dates.first ?? midnight, midnight, reload)
       let entry = Entry(date: now, s: s, clubs: clubs)
       recordWidgetEvent("Main timeline", entry)
       completion(Timeline(entries: [entry], policy: .after(next)))
@@ -121,6 +124,22 @@ private struct WidgetLogo: View {
     }
   }
 }
+private extension Game {
+  var widgetClock: String {
+    let label: String
+    switch periodDescriptor?.periodType {
+    case "SO": return "SO"
+    case "OT":
+      let count = (periodDescriptor?.number ?? 4) - 3
+      label = count > 1 ? "\(count)OT" : "OT"
+    default:
+      label = periodDescriptor?.number.map(ord) ?? ""
+    }
+    let remaining = clock?.inIntermission == true ? "INT" : (clock?.timeRemaining ?? "--:--")
+    return label.isEmpty ? remaining : label + " " + remaining
+  }
+}
+
 struct Panels: View {
   let e: Entry
   @Environment(\.widgetFamily) var family
@@ -202,8 +221,14 @@ struct Panels: View {
         Text(g.done || g.live ? score : time)
       }.font(.system(size: large ? 14 : 11.5, weight: .semibold, design: .rounded))
         .monospacedDigit().padding(.vertical, large ? 4 : 2)
-      Text(fmt(g.startTimeUTC, "MMM d"))
-        .font(.system(size: large ? 12 : 10, weight: .medium)).opacity(0.78)
+      if g.live {
+        Text(g.widgetClock)
+          .font(.system(size: large ? 12 : 10, weight: .bold))
+          .monospacedDigit().foregroundStyle(ink("92FFDA"))
+      } else {
+        Text(fmt(g.startTimeUTC, "MMM d"))
+          .font(.system(size: large ? 12 : 10, weight: .medium)).opacity(0.78)
+      }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
