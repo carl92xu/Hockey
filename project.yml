@@ -1,0 +1,52 @@
+name: Hockey
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    GROUP_ID: group.com.carlxu.twoclubs
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: 1
+targets:
+  Games:
+    type: application
+    platform: iOS
+    sources: [Phone, Shared]
+    dependencies:
+      - target: Scores
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.carlxu.twoclubs
+    entitlements:
+      path: Phone/App.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(GROUP_ID)"]
+        aps-environment: development
+    info:
+      path: Phone/Info.plist
+      properties:
+        GroupID: "$(GROUP_ID)"
+        CFBundleDisplayName: "NY Leafs"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [league.refresh, match.refresh]
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [twoclubs]
+  Scores:
+    type: app-extension
+    platform: iOS
+    sources: [Extension, Shared]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.carlxu.twoclubs.scores
+      SKIP_INSTALL: YES
+    info:
+      path: Extension/Info.plist
+      properties:
+        GroupID: "$(GROUP_ID)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Extension/Widget.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(GROUP_ID)"]
