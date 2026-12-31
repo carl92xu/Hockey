@@ -242,12 +242,16 @@ struct Live: Widget {
       return DynamicIsland {
         DynamicIslandExpandedRegion(.bottom) { Banner(state: ctx.state) }
       } compactLeading: {
-        Logo(code: c, size: 22)
+        WidgetLogo(code: c, height: 15)
       } compactTrailing: {
-        Text("\(g.side(c).score ?? 0)-\(g.other(c).score ?? 0) \(g.done ? g.result(c):g.period)")
-          .font(.caption2.bold())
+        if g.live || g.done {
+          Text("\(g.side(c).score ?? 0)-\(g.other(c).score ?? 0) \(g.done ? g.result(c) : g.period)")
+            .font(.caption2.bold())
+        } else {
+          Text("vs " + g.other(c).abbrev).font(.caption2.bold())
+        }
       } minimal: {
-        Logo(code: c, size: 21).overlay(alignment: .topTrailing) {
+        WidgetLogo(code: c, height: 14).overlay(alignment: .topTrailing) {
           if g.live { Circle().fill(.red).frame(width: 6, height: 6) }
         }
       }
@@ -264,11 +268,19 @@ struct Banner: View {
     let o = g.other(c).abbrev
     HStack(spacing: 5) {
       VStack {
-        Logo(code: c, size: 32)
+        WidgetLogo(code: c, height: 22)
         if g.live { Text("● LIVE").font(.caption2.bold()).foregroundStyle(red(mode == .dark)) }
       }
-      Strip(g: g, c: c)
-      Logo(code: o, size: 32)
+      if g.live || g.done {
+        Strip(g: g, c: c)
+      } else {
+        VStack(spacing: 3) {
+          Text(g.awayTeam.abbrev + " @ " + g.homeTeam.abbrev).font(.headline)
+          Text("Scheduled " + fmt(g.startTimeUTC, "h:mm a 'ET'")).font(.caption)
+          Text("Open for live scores").font(.caption2).foregroundStyle(.secondary)
+        }
+      }
+      WidgetLogo(code: o, height: 22)
       Text(Snapshot.read().team(o)?.common ?? o).font(.caption.bold()).minimumScaleFactor(0.7)
         .lineLimit(2)
     }.padding(10).frame(maxWidth: .infinity)

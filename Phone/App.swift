@@ -23,12 +23,16 @@ import WidgetKit
     if let last = path.last { return [last] }
     return tab == 0 ? teams : []
   }
-  var live: [Int] { Set(visible.flatMap { s.list($0).filter(\.live).map(\.id) }).sorted() }
+  @Published var enabledSlots = prefs.array(forKey: "liveSlots") as? [Bool] ?? [true, true]
+  @Published var activityMessage: String?
+  var followed: [String] { teams.indices.compactMap { enabledSlots[$0] ? teams[$0] : nil } }
+  var monitored: [String] { Array(Set(visible + followed)).sorted() }
+  var live: [Int] { Set(monitored.flatMap { s.list($0).filter(\.live).map(\.id) }).sorted() }
   func select(_ i: Int, _ code: String) {
     if teams.contains(code) { if teams[i] != code { teams.reverse() } } else { teams[i] = code }
     prefs.set(teams, forKey: "teams")
     WidgetCenter.shared.reloadAllTimelines()
-    Task { await load([code]) }
+    Task { await activities(); await load([code]) }
   }
   func load(_ clubs: [String], _ table: Bool = false, _ ids: [Int] = []) async {
     s = await Feed.shared.refresh(clubs, table: table, poll: ids)
@@ -46,32 +50,90 @@ import WidgetKit
     r.earliestBeginDate = d
     try? BGTaskScheduler.shared.submit(r)
   }
-  var watched = Set<String>()
+  func setActivity(_ slot: Int, _ enabled: Bool) {
+    enabledSlots[slot] = enabled
+    prefs.set(enabledSlots, forKey: "liveSlots")
+    Task { await activities() }
+  }
+
+  private var syncing = false
+  private var needsSync = false
   func activities() async {
-    var games = [Int: String]()
-    for c in teams.reversed() { for g in s.list(c) where g.live { games[g.id] = c } }
+    needsSync = true
+    guard !syncing else { return }
+    syncing = true
+    defer { syncing = false }
+    repeat {
+      needsSync = false
+      await reconcile()
+    } while needsSync
+  }
+
+  private func reconcile() async {
+    let now = Date()
+    let plan = s.activityPlan(followed, now: now)
+    var retained = Set<Int>()
+    activityMessage = nil
     for a in Activity<Match>.activities {
       let id = a.attributes.id
-      if let code = games.removeValue(forKey: id), let g = s.games[id] {
-        await a.update(content(g, code))
-        watch(a)
-      } else if let g = s.games[id], g.done {
-        await a.end(
-          content(g, a.content.state.code), dismissalPolicy: .after(Date().addingTimeInterval(1800))
-        )
-      } else {
-        await a.end(nil, dismissalPolicy: .immediate)
+      guard a.activityState != .ended && a.activityState != .dismissed else { continue }
+      let old = a.content.state
+      if let g = s.games[id], g.done, followed.contains(old.code) {
+        await a.end(content(g, old.code), dismissalPolicy: .after(now.addingTimeInterval(1800)))
+        continue
       }
+      guard let code = plan[id], let g = s.games[id], !retained.contains(id) else {
+        await cancelActivity(a)
+        continue
+      }
+      if #available(iOS 26, *), a.activityState == .pending {
+        if !g.live && old.game.startTimeUTC == g.startTimeUTC && old.code == code
+            && old.primary == (code == teams.first) {
+          retained.insert(id)
+          watch(a)
+          continue
+        }
+        // A pending request's start date and alert are fixed at creation.
+        if UIApplication.shared.applicationState != .active && g.live {
+          await a.update(content(g, code))
+          continue
+        }
+        await cancelActivity(a)
+        continue
+      }
+      if !g.live && g.startTimeUTC > now {
+        await cancelActivity(a)
+        continue
+      }
+      retained.insert(id)
+      watch(a)
+      await a.update(content(g, code))
     }
-    guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-    for (id, c) in games {
-      guard let g = s.games[id], !prefs.bool(forKey: "dismiss\(id)") else { continue }
-      let value = content(g, c)
-      if let a =
-        (try? Activity.request(attributes: Match(id: id), content: value, pushType: .token))
-        ?? (try? Activity.request(attributes: Match(id: id), content: value, pushType: nil))
-      {
-        watch(a)
+    guard !needsSync, !followed.isEmpty, UIApplication.shared.applicationState == .active else { return }
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+      activityMessage = "Allow Live Activities for NY Leafs in iPhone Settings."
+      return
+    }
+    let missing = plan.keys.compactMap { s.games[$0] }.sorted {
+      if $0.live != $1.live { return $0.live }
+      return $0.startTimeUTC < $1.startTimeUTC
+    }
+    for g in missing {
+      guard let code = plan[g.id], !retained.contains(g.id),
+            !prefs.bool(forKey: "dismiss\(g.id)") else { continue }
+      let value = content(g, code)
+      do {
+        if g.live {
+          watch(try Activity.request(attributes: Match(id: g.id), content: value, pushType: nil))
+        } else if #available(iOS 26, *), g.startTimeUTC > Date() {
+          let matchup = g.awayTeam.abbrev + " at " + g.homeTeam.abbrev
+          let alert = AlertConfiguration(title: "\(matchup)", body: "Scheduled puck drop is now.", sound: .default)
+          let activity = try Activity.request(attributes: Match(id: g.id), content: value,
+            pushType: nil, style: .standard, alertConfiguration: alert, start: g.startTimeUTC)
+          watch(activity)
+        }
+      } catch {
+        activityMessage = "Couldn’t start or schedule \(code). \(error.localizedDescription)"
       }
     }
   }
@@ -82,14 +144,21 @@ import WidgetKit
       state: Match.ContentState(game: g, code: c, primary: c == teams.first),
       staleDate: g.live ? Date().addingTimeInterval(90) : nil)
   }
-  func watch(_ a: Activity<Match>) {
+  private func cancelActivity(_ a: Activity<Match>) async {
+    watched.remove(a.id)
+    await a.end(nil, dismissalPolicy: .immediate)
+  }
+  private var watched = Set<String>()
+  private func watch(_ a: Activity<Match>) {
     guard watched.insert(a.id).inserted else { return }
     Task {
-      for await token in a.pushTokenUpdates { prefs.set(token, forKey: "token\(a.attributes.id)") }
-    }
-    Task {
+      defer { watched.remove(a.id) }
       for await state in a.activityStateUpdates {
-        if state == .dismissed { prefs.set(true, forKey: "dismiss\(a.attributes.id)") }
+        if state == .ended { return }
+        if state == .dismissed && watched.contains(a.id) {
+          prefs.set(true, forKey: "dismiss\(a.attributes.id)")
+          return
+        }
       }
     }
   }
@@ -141,19 +210,21 @@ struct Root: View {
         prefs.set(true, forKey: "scheduled")
       }
     }
-    .task(id: "\(phase)-\(m.visible)") {
+    .task(id: "\(phase)-\(m.monitored)") {
       guard phase == .active else { return }
       m.s = Snapshot.read()
-      let due = m.visible.filter { m.s.due($0) }
-      if !due.isEmpty { await m.load(due, m.path.isEmpty) } else { await m.activities() }
+      m.schedule()
+      await m.activities()
+      let due = m.monitored.filter { m.s.due($0) }
+      if !due.isEmpty { await m.load(due, m.path.isEmpty) }
       while !Task.isCancelled,
-        let next = m.visible.flatMap({ m.s.list($0) }).filter({ !$0.live }).map(\.startTimeUTC)
+        let next = m.monitored.flatMap({ m.s.list($0) }).filter({ !$0.live }).map(\.startTimeUTC)
           .min()
       {
         do { try await Task.sleep(for: .seconds(max(60, next.timeIntervalSinceNow + 1))) } catch {
           return
         }
-        let started = m.visible.filter {
+        let started = m.monitored.filter {
           m.s.list($0).contains { !$0.live && $0.startTimeUTC <= Date() }
         }
         if !started.isEmpty { await m.load(started, m.path.isEmpty) }
@@ -382,6 +453,29 @@ struct Root: View {
           }
           Text("Changes save automatically and update Home and your widget. Choosing the other team swaps their positions.")
             .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Divider()
+          Text("Live Activities").font(.headline)
+          VStack(spacing: 10) {
+            ForEach(0..<2, id: \.self) { i in
+              if i == 1 { Divider() }
+              Toggle(isOn: Binding(get: { m.enabledSlots[i] }, set: { m.setActivity(i, $0) })) {
+                HStack {
+                  Logo(code: m.teams[i], size: 36)
+                  VStack(alignment: .leading) {
+                    Text(i == 0 ? "Primary team" : "Secondary team").font(.caption).foregroundStyle(.secondary)
+                    Text(m.s.team(m.teams[i])?.name ?? m.teams[i]).font(.subheadline.bold())
+                  }
+                }
+              }
+            }
+          }.padding().background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+          if #available(iOS 26, *) {
+            Text("Opening NY Leafs schedules the next game for each enabled team. Your iPhone alerts you at scheduled puck drop. Open the app for fresh scores.")
+              .font(.footnote).foregroundStyle(.secondary)
+          } else {
+            Text("Open NY Leafs during a game to start its Live Activity.").font(.footnote)
+          }
+          if let message = m.activityMessage { Text(message).font(.footnote).foregroundStyle(.orange) }
           Divider()
           DisclosureGroup("Widget diagnostics") {
             TimelineView(.periodic(from: .now, by: 5)) { _ in

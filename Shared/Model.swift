@@ -148,6 +148,20 @@ struct Snapshot: Codable {
       return done ? $0.startTimeUTC > $1.startTimeUTC : $0.startTimeUTC < $1.startTimeUTC
     }
   }
+  func activityPlan(_ clubs: [String], now: Date) -> [Int: String] {
+    var plan = [Int: String]()
+    for code in clubs.reversed() {
+      let games = list(code)
+      for game in games where game.live ||
+        (game.startTimeUTC <= now && game.startTimeUTC > now.addingTimeInterval(-4 * 3600)) {
+        plan[game.id] = code
+      }
+      if let next = games.first(where: { !$0.live && $0.startTimeUTC > now }) {
+        plan[next.id] = code
+      }
+    }
+    return plan
+  }
   func due(_ c: String) -> Bool {
     schedules[c] == nil
       || list(c).contains {
