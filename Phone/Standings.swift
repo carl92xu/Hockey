@@ -1,35 +1,30 @@
 import SwiftUI
 
 struct Standings: View {
-  let width: CGFloat
-  @StateObject private var flag = Flag()
-  var league: Bool {
-    get { flag.on }
-    nonmutating set { flag.on = newValue }
-  }
+  let layout: ScoreLayout
+  var width: CGFloat { layout.width }
+  let league: Bool
   @EnvironmentObject var m: Store
   @Environment(\.colorScheme) var mode
-  var extra: Bool { league && width >= 900 }
-  var w: CGFloat { max(1, min(extra ? 760 : 540, !league && width >= 740 ? (width - 44) / 2 : width - 32)) }
+  var extra: Bool { league && width >= 680 }
+  var w: CGFloat {
+    league ? max(1, min(extra ? 820 : 600, width - 2 * layout.margin)) : layout.card
+  }
   var body: some View {
     VStack {
-      Picker("", selection: $flag.on) {
-        Text("Division").tag(false)
-        Text("League").tag(true)
-      }.pickerStyle(.segmented).frame(maxWidth: 540).padding(.bottom, 6)
       if league {
         block("League", m.s.teams.sorted { $0.leagueSequence < $1.leagueSequence }).background(
           .background, in: RoundedRectangle(cornerRadius: 16)
         ).clipShape(RoundedRectangle(cornerRadius: 16))
       } else {
-        let layout =
-          width >= 740 ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
-        layout {
+        let columns =
+          layout.split ? AnyLayout(HStackLayout(alignment: .top, spacing: layout.gutter)) : AnyLayout(VStackLayout(spacing: 12))
+        columns {
           conference("Eastern", "Atlantic", "Metropolitan")
           conference("Western", "Central", "Pacific")
         }
       }
-    }.padding(.horizontal, 16).frame(maxWidth: .infinity)
+    }.padding(.horizontal, layout.margin).frame(maxWidth: .infinity)
   }
   func conference(_ title: String, _ a: String, _ b: String) -> some View {
     VStack(spacing: 0) {

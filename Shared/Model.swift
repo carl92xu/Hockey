@@ -55,7 +55,10 @@ struct Team: Codable, Identifiable {
   var streakCode: String?
   var streakCount, wildcardSequence, l10Wins, l10Losses, l10OtLosses: Int?
   var id: String { teamAbbrev["default"] ?? "" }
-  var place: String { placeName["default"] ?? "" }
+  var place: String {
+    if id == "NYR" || id == "NYI" { return "New York" }
+    return placeName["default"] ?? ""
+  }
   var common: String { teamCommonName["default"] ?? id }
   var name: String { place + " " + common }
   var record: String { "\(wins)-\(losses)-\(otLosses)" }

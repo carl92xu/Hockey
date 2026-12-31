@@ -1,13 +1,24 @@
 import ActivityKit
 import BackgroundTasks
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @MainActor final class Store: ObservableObject {
   @Published var s = Snapshot.read()
   @Published var teams = picks
-  @Published var path = [String]()
+  @Published var homePath = [String]()
+  @Published var standingsPath = [String]()
+  var path: [String] {
+    get { tab == 0 ? homePath : tab == 1 ? standingsPath : [] }
+    set {
+      if tab == 0 { homePath = newValue }
+      if tab == 1 { standingsPath = newValue }
+    }
+  }
   @Published var tab = 0
+  @Published var league = false
+  @Published var slot = 0
   var visible: [String] {
     if let last = path.last { return [last] }
     return tab == 0 ? teams : []
@@ -101,78 +112,29 @@ import WidgetKit
       .backgroundTask(.appRefresh("match.refresh")) { await store.background(false) }
   }
 }
+// Balance asymmetric system insets only when two readable columns still fit.
+struct ScoreLayout {
+  let available: CGFloat
+  let imbalance: CGFloat
+  var balance: CGFloat { available - abs(imbalance) >= 616 ? imbalance : 0 }
+  var width: CGFloat { available - abs(balance) }
+  var split: Bool { width >= 616 }
+  var gutter: CGFloat { split ? (width < 680 ? 12 : 20) : 0 }
+  var margin: CGFloat { width < 680 ? 10 : 16 }
+  var card: CGFloat { max(1, min(600, (width - 2 * margin - gutter) / (split ? 2 : 1))) }
+  var content: CGFloat { split ? card * 2 + gutter : card }
+}
+
 struct Root: View {
   @EnvironmentObject var m: Store
   @Environment(\.scenePhase) var phase
   var body: some View {
-    NavigationStack(path: $m.path) {
-      VStack(spacing: 0) {
-        Picker("", selection: $m.tab) {
-          Text("Home").tag(0)
-          Text("Standings").tag(1)
-        }.pickerStyle(.segmented).padding()
-        GeometryReader { geo in
-          ScrollView {
-            if m.tab == 0 {
-              VStack {
-                HStack {
-                  Text("Updated " + (m.s.updated.map { fmt($0, "MMM d, h:mm a 'ET'") } ?? "never"))
-                    .foregroundStyle(.secondary)
-                  Spacer()
-                  Refresh()
-                }.font(.caption)
-                let wide = geo.size.width >= 740
-                let width = max(1, min(540, (geo.size.width - (wide ? 44 : 32)) / (wide ? 2 : 1)))
-                HStack {
-                  ForEach(0..<2, id: \.self) { i in
-                    ClubMenu(i: i).frame(maxWidth: wide ? width : 264)
-                  }
-                }
-                let layout =
-                  wide ? AnyLayout(HStackLayout(alignment: .top)) : AnyLayout(VStackLayout())
-                layout { ForEach(m.teams, id: \.self) { c in Card(c: c, w: width) } }
-                DisclosureGroup("Widget diagnostics") {
-                  TimelineView(.periodic(from: .now, by: 5)) { _ in
-                    VStack(alignment: .leading, spacing: 6) {
-                      Text(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) == nil ? "Shared storage unavailable" : "Shared storage available")
-                      ForEach(["Main preview", "Main started", "Main timeline", "Lite preview", "Lite timeline"], id: \.self) { key in
-                        HStack {
-                          Text(key)
-                          Spacer()
-                          Text(prefs.string(forKey: "widgetTest." + key) ?? "No record")
-                        }
-                      }
-                      Button("Request widget refresh") { WidgetCenter.shared.reloadAllTimelines() }
-                    }.padding(.vertical, 8)
-                  }
-                }.font(.caption).padding(.vertical)
-              }.frame(maxWidth: 1092).padding(.horizontal, 16).frame(maxWidth: .infinity)
-            } else {
-              Standings(width: geo.size.width)
-            }
-          }.background(Color(uiColor: .systemGroupedBackground))
-        }
-      }.navigationDestination(for: String.self) { c in
-        GeometryReader { geo in
-          ScrollView {
-            Card(c: c, w: max(1, min(540, geo.size.width - 32))).padding(.vertical).frame(
-              maxWidth: .infinity)
-          }
-        }
-        .background(Color(uiColor: .systemGroupedBackground)).navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          if m.path.count > 1 {
-            Button {
-              m.path = []
-            } label: {
-              Label("Home", systemImage: "house").labelStyle(.titleAndIcon)
-            }
-          }
-          Refresh()
-        }
-      }
+    TabView(selection: $m.tab) {
+      stack(0, path: $m.homePath).tabItem { Label("Home", systemImage: "house.fill") }.tag(0)
+      stack(1, path: $m.standingsPath).tabItem { Label("Standings", systemImage: "list.number") }.tag(1)
+      section(2).tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
     }
-    .onOpenURL { url in if let c = url.host?.uppercased(), colors[c] != nil { m.path = [c] } }
+    .onOpenURL { url in if let c = url.host?.uppercased(), colors[c] != nil { m.tab = 0; m.homePath = [c] } }
     .onAppear {
       if !prefs.bool(forKey: "scheduled") {
         m.submit("league.refresh", Date().addingTimeInterval(43200))
@@ -203,6 +165,243 @@ struct Root: View {
         await m.load([], false, m.live)
       }
     }
+  }
+
+  private struct SideSelection<Content: View>: View {
+    let second: Bool
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+
+    private func options(vertical: Bool) -> some View {
+      let stack = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+      return stack { content() }
+        .buttonStyle(.plain)
+        .background(alignment: .topLeading) {
+          Capsule()
+            .fill(scheme == .dark ? Color.black.opacity(0.58) : Color.black.opacity(0.11))
+            .frame(width: 44, height: 44)
+            .offset(x: !vertical && second ? 44 : 0, y: vertical && second ? 44 : 0)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.27), value: second)
+            .allowsHitTesting(false)
+        }
+        .padding(2)
+        .fixedSize()
+    }
+
+    var body: some View {
+      if #available(iOS 27.1, *) {
+        options(vertical: true)
+          .glassEffect(.regular.interactive(), in: Capsule())
+      } else if #available(iOS 26.0, *) {
+        options(vertical: false)
+          .glassEffect(.regular.interactive(), in: Capsule())
+      } else {
+        options(vertical: false).background(.thinMaterial, in: Capsule())
+      }
+    }
+  }
+
+  private let switchGlyph: CGFloat = 24
+
+  private func standingsButton(_ league: Bool, _ title: String, _ symbol: String) -> some View {
+    let selected = m.league == league
+    return Button { m.league = league } label: {
+      Image(systemName: selected ? symbol + ".fill" : symbol)
+        .resizable().scaledToFit()
+        .frame(width: switchGlyph, height: switchGlyph)
+        .accessibilityLabel(title)
+        .foregroundStyle(selected ? Color.accentColor : Color.primary)
+        .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private func stack(_ tab: Int, path: Binding<[String]>) -> some View {
+    NavigationStack(path: path) {
+      section(tab)
+      .navigationDestination(for: String.self) { c in
+        GeometryReader { geo in
+          ScrollView {
+            Card(c: c, w: max(1, min(600, geo.size.width - 20))).padding(.vertical).frame(
+              maxWidth: .infinity)
+          }
+        }
+        .background(Color(uiColor: .systemGroupedBackground)).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          if path.wrappedValue.count > 1 {
+            Button {
+              path.wrappedValue = []
+              m.tab = 0
+              m.homePath = []
+            } label: {
+              Label("Home", systemImage: "house").labelStyle(.titleAndIcon)
+            }
+          }
+          Refresh()
+        }
+      }
+    }
+  }
+
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.displayScale) private var scale
+
+  private func toolbarLogo(_ code: String) -> Image {
+    let dark = scheme == .dark && ["TOR", "TBL"].contains(code)
+    guard let asset = UIImage(named: code + (dark ? "_dark" : "_light")) else {
+      return Image(systemName: "shield")
+    }
+    // Measure visible pixels so transparent SVG margins don't shrink the crest.
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = scale
+    let ratio = 48 / max(asset.size.width, asset.size.height)
+    let size = CGSize(width: asset.size.width * ratio, height: asset.size.height * ratio)
+    let icon = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+      asset.draw(in: CGRect(origin: .zero, size: size))
+    }
+    guard let cg = icon.cgImage,
+          let mask = CGContext(data: nil, width: cg.width, height: cg.height,
+                               bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+          let pixels = mask.data?.assumingMemoryBound(to: UInt8.self) else {
+      return Image(uiImage: icon).renderingMode(.original)
+    }
+    mask.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+    var bounds = CGRect.null
+    for y in 0..<cg.height {
+      for x in 0..<cg.width where pixels[y * mask.bytesPerRow + x * 4 + 3] > 0 {
+        bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+      }
+    }
+    guard !bounds.isNull, let cropped = cg.cropping(to: bounds) else {
+      return Image(uiImage: icon).renderingMode(.original)
+    }
+    return Image(uiImage: UIImage(cgImage: cropped, scale: scale, orientation: .up))
+      .renderingMode(.original)
+  }
+
+  private func teamButton(_ index: Int) -> some View {
+    let code = m.teams[index]
+    let title = m.s.team(code)?.name ?? code
+    return Button { m.slot = index } label: {
+      toolbarLogo(code)
+        .resizable().scaledToFit().frame(width: switchGlyph, height: switchGlyph)
+        .opacity(m.slot == index ? 1 : 0.7)
+        .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .accessibilityLabel(title)
+    .accessibilityAddTraits(m.slot == index ? .isSelected : [])
+  }
+
+  @ToolbarContentBuilder
+  private func sideSwitcher<Content: View>(second: Bool, @ViewBuilder content: @escaping () -> Content) -> some ToolbarContent {
+    if #available(iOS 27.1, *) {
+      ToolbarItem(placement: .topBarTrailing) {
+        SideSelection(second: second, content: content)
+      }.sharedBackgroundVisibility(.hidden).axisBehavior(.verticalPreferred)
+    } else if #available(iOS 26.0, *) {
+      ToolbarItem(placement: .topBarTrailing) {
+        SideSelection(second: second, content: content)
+      }.sharedBackgroundVisibility(.hidden)
+    } else {
+      ToolbarItem(placement: .topBarTrailing) { SideSelection(second: second, content: content) }
+    }
+  }
+
+  private func section(_ tab: Int) -> some View {
+    GeometryReader { geo in
+      let layout = ScoreLayout(available: geo.size.width,
+                               imbalance: geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading)
+      section(tab, layout)
+        .frame(width: layout.width)
+        .padding(.leading, max(0, layout.balance))
+        .padding(.trailing, max(0, -layout.balance))
+        .toolbar {
+          if tab == 0 {
+            if !layout.split {
+              sideSwitcher(second: m.slot == 1) {
+                teamButton(0)
+                teamButton(1)
+              }
+              if #available(iOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+              }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+              Refresh().labelStyle(.iconOnly)
+            }
+          } else if tab == 1 {
+            sideSwitcher(second: m.league) {
+              standingsButton(false, "Division", "square.grid.2x2")
+              standingsButton(true, "League", "trophy")
+            }
+          }
+        }
+    }
+  }
+
+  private func section(_ tab: Int, _ layout: ScoreLayout) -> some View {
+    ScrollView {
+      if tab == 0 {
+        VStack(spacing: 12) {
+          HStack(alignment: .top, spacing: layout.gutter) {
+            ForEach(0..<2, id: \.self) { i in
+              if layout.split || m.slot == i {
+                Card(c: m.teams[i], w: layout.card).id(m.teams[i])
+              }
+            }
+          }
+          Text("Updated " + (m.s.updated.map { fmt($0, "MMM d, h:mm a 'ET'") } ?? "never"))
+            .font(.caption).foregroundStyle(.secondary).padding(.bottom, 12)
+        }.padding(.top, 12).frame(width: layout.content).frame(maxWidth: .infinity)
+      } else if tab == 1 {
+        Standings(layout: layout, league: m.league).id(m.league).padding(.top, 12)
+      } else {
+        VStack(alignment: .leading, spacing: 16) {
+          Text("Settings").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+          Text("My teams").font(.headline)
+          let fields = layout.split
+            ? AnyLayout(HStackLayout(spacing: layout.gutter))
+            : AnyLayout(VStackLayout(spacing: 12))
+          fields {
+            ClubMenu(i: 0)
+            Button {
+              m.select(0, m.teams[1])
+            } label: {
+              Image(systemName: layout.split ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .background(Color.accentColor.opacity(0.15), in: Circle())
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .accessibilityLabel("Swap primary and secondary teams")
+            ClubMenu(i: 1)
+          }
+          Text("Changes save automatically and update Home and your widget. Choosing the other team swaps their positions.")
+            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Divider()
+          DisclosureGroup("Widget diagnostics") {
+            TimelineView(.periodic(from: .now, by: 5)) { _ in
+              VStack(alignment: .leading, spacing: 6) {
+                Text(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) == nil ? "Shared storage unavailable" : "Shared storage available")
+                ForEach(["Main preview", "Main started", "Main timeline", "Lite preview", "Lite timeline"], id: \.self) { key in
+                  HStack {
+                    Text(key)
+                    Spacer()
+                    Text(prefs.string(forKey: "widgetTest." + key) ?? "No record")
+                  }
+                }
+                Button("Request widget refresh") { WidgetCenter.shared.reloadAllTimelines() }
+              }.padding(.vertical, 8)
+            }
+          }.font(.caption).padding(.vertical)
+        }.frame(width: min(820, layout.content), alignment: .leading).padding(.vertical, 20)
+      }
+    }.frame(maxWidth: .infinity)
+      .background(Color(uiColor: .systemGroupedBackground))
   }
 }
 struct Refresh: View {

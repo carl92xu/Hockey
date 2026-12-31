@@ -3,22 +3,24 @@ import SwiftUI
 struct ClubMenu: View {
   let i: Int
   @EnvironmentObject var m: Store
-  @Environment(\.colorScheme) var scheme
   var body: some View {
     Menu {
-      ForEach(m.s.teams.sorted { $0.name < $1.name }) { t in Button(t.name) { m.select(i, t.id) } }
+      Picker(i == 0 ? "Primary team" : "Secondary team",
+             selection: Binding(get: { m.teams[i] }, set: { m.select(i, $0) })) {
+        ForEach(m.s.teams.sorted { $0.name < $1.name }) { t in Text(t.name).tag(t.id) }
+      }.pickerStyle(.inline)
     } label: {
       VStack(alignment: .leading, spacing: 4) {
         Text(i == 0 ? "Primary team" : "Secondary team").font(.caption).foregroundStyle(.secondary)
         HStack(spacing: 5) {
           if let t = m.s.team(m.teams[i]) {
-            Circle().fill(t.color(scheme == .dark)).frame(width: 9, height: 9)
+            Logo(code: t.id, size: 40)
             Text(t.name).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.6)
           }
           Spacer(minLength: 0)
           Image(systemName: "chevron.up.chevron.down").font(.caption)
         }
-      }.padding(10).background(.background, in: RoundedRectangle(cornerRadius: 12))
+      }.padding(10).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
     }.buttonStyle(.plain)
   }
 }
@@ -51,15 +53,17 @@ struct Card: View {
         t.color(mode == .dark).frame(height: 6)
         VStack(spacing: 12) {
           HStack {
-            Logo(code: c, size: 44)
+            Logo(code: c, size: w < 350 ? 38 : 48)
             Name(t: t, wide: w >= 420).font(.headline)
             Spacer(minLength: 0)
-            Text("\(t.record) · \(t.points) pts").font(.subheadline.bold()).lineLimit(1)
-              .minimumScaleFactor(0.7)
+            VStack(alignment: .trailing, spacing: 2) {
+              Text(t.record).font(.subheadline.bold()).monospacedDigit()
+              Text("\(t.points) pts").font(.caption).foregroundStyle(.secondary)
+            }.lineLimit(1).minimumScaleFactor(0.8)
           }
           Grid(alignment: .leading, verticalSpacing: 5) {
             GridRow {
-              Text("\(ord(t.divisionSequence)) in \(t.divisionName) Division").frame(
+              Text("\(ord(t.divisionSequence)) \(t.divisionName)").frame(
                 maxWidth: .infinity, alignment: .leading)
               Text("Streak " + t.streak).gridColumnAlignment(.trailing)
             }
@@ -71,7 +75,7 @@ struct Card: View {
           Games(c: c, w: w, done: false)
           Games(c: c, w: w, done: true)
         }.padding(12)
-      }.frame(width: w).background(.background, in: RoundedRectangle(cornerRadius: 18)).clipShape(
+      }.frame(width: w).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18)).clipShape(
         RoundedRectangle(cornerRadius: 18))
     }
   }
@@ -104,7 +108,11 @@ struct Games: View {
           Button {
             open(g.url)
           } label: {
-            HStack(spacing: 3) {
+            let compactScore = w < 390 && (done || g.live)
+            let scoreLayout = compactScore
+              ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+              : AnyLayout(HStackLayout(spacing: 3))
+            scoreLayout {
               VStack(alignment: .leading, spacing: 3) {
                 if g.live {
                   Text("● LIVE").foregroundStyle(red(mode == .dark)).bold()
@@ -113,10 +121,10 @@ struct Games: View {
                   if !done { Text(fmt(g.startTimeUTC, "h:mm a 'ET'")).foregroundStyle(.secondary) }
                 }
               }.font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.65).frame(
-                width: w >= 420 ? 84 : w < 330 ? 50 : 68, alignment: .leading)
+                width: compactScore ? 116 : w >= 420 ? 84 : 74, alignment: .leading)
               if done || g.live { Strip(g: g, c: c, wide: w >= 420) }
-              Spacer(minLength: 0)
-            }.frame(minHeight: 58).contentShape(Rectangle())
+              if !compactScore { Spacer(minLength: 0) }
+            }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
           }.buttonStyle(.plain)
           let o = g.other(c).abbrev
           if let t = m.s.team(o) {
@@ -133,12 +141,13 @@ struct Games: View {
                   }
                 }
                 Logo(code: o, size: w < 350 ? 23 : 30)
-              }.contentShape(Rectangle())
+              }.frame(maxWidth: done || g.live ? w * 0.39 : w * 0.62,
+                      minHeight: 44, alignment: .trailing).contentShape(Rectangle())
             }.buttonStyle(.plain)
           } else {
             Text(o)
           }
-        }.frame(minHeight: 58)
+        }.frame(minHeight: 52).padding(.vertical, 5)
       }
       if games.count > 5 {
         Button(more ? "Less" : "More") { more.toggle() }.font(.subheadline.bold()).padding(
