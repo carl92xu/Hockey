@@ -5,16 +5,16 @@ import WidgetKit
 
 @main struct BundleOfScores: WidgetBundle {
   var body: some Widget {
-    Scores()
-    LiteScores()
-    Live()
+    if #available(iOS 18, *) {
+      return WidgetBundleBuilder.buildBlock(Scores(), Scores(kind: "TwoClubsList"), LiteScores(), AdaptiveLive())
+    }
+    return WidgetBundleBuilder.buildBlock(Scores(), Scores(kind: "TwoClubsList"), LiteScores(), Live())
   }
 }
 struct Entry: TimelineEntry {
   var date: Date
   var s: Snapshot
   let clubs: [String]
-  var cachedFallback = false
   init(date: Date, s source: Snapshot, clubs: [String] = picks) {
     self.date = date
     self.clubs = clubs
@@ -34,9 +34,7 @@ struct Entry: TimelineEntry {
 }
 struct Provider: TimelineProvider {
   func placeholder(in context: Context) -> Entry {
-    var entry = Entry(date: Date(), s: Snapshot(), clubs: ["NYR", "TOR"])
-    entry.cachedFallback = true
-    return entry
+    Entry(date: Date(), s: .read())
   }
   func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
     let entry = Entry(date: Date(), s: .read())
@@ -72,12 +70,25 @@ struct Provider: TimelineProvider {
   }
 }
 struct Scores: Widget {
+  // Keep the former list identifier working for existing Home Screen placements.
+  var kind = "TwoClubs"
   var body: some WidgetConfiguration {
-    StaticConfiguration(kind: "TwoClubs", provider: Provider()) { e in
-      ScoreDisplay(e: e).containerBackground(for: .widget) { back(e.clubs) }
+    StaticConfiguration(kind: kind, provider: Provider()) { e in
+      ScoreFace(e: e)
     }.configurationDisplayName("NYR & TOR Games").description("Last result and next two games")
       .supportedFamilies([.systemMedium, .systemLarge]).contentMarginsDisabled()
   }
+}
+
+private struct ScoreFace: View {
+  let e: Entry
+
+  var body: some View {
+    Panels(e: e).containerBackground(for: .widget) {
+      back(e.clubs)
+    }
+  }
+
   @ViewBuilder func back(_ clubs: [String]) -> some View {
     let ends = clubs.map { code in
       ink(code == "NYR" ? "D80D40" : code == "TOR" ? "0858BD" : colors[code] ?? "0038A8")
@@ -88,34 +99,64 @@ struct Scores: Widget {
                               startPoint: .top, endPoint: .bottom))
   }
 }
-struct ScoreDisplay: View {
-  let e: Entry
-  var body: some View {
-    if e.cachedFallback {
-      Text("Loading scores").font(.headline).foregroundStyle(.white).unredacted()
-    } else {
-      Panels(e: e)
-    }
-  }
-}
-
 // Keep the widget image payload proportional to the displayed logo.
 private struct WidgetLogo: View {
   let code: String
   let height: CGFloat
+  var trimPadding = false
   @Environment(\.displayScale) private var scale
 
   var body: some View {
     if let logo = thumbnail {
-      Image(uiImage: logo).resizable().scaledToFit()
-        .frame(height: height).accessibilityLabel(code)
+      let image = Image(uiImage: logo).renderingMode(.original).resizable()
+      Group {
+        if #available(iOS 18.0, *) {
+          image.widgetAccentedRenderingMode(.fullColor)
+        } else {
+          image
+        }
+      }
+        .scaledToFit()
+        .frame(width: trimPadding ? height : nil, height: height).accessibilityLabel(code)
     } else {
       Text(code).font(.headline).frame(height: height)
     }
   }
 
   private var thumbnail: UIImage? {
-    guard let source = UIImage(named: code + (["TOR", "TBL"].contains(code) ? "_dark" : "_light")), source.size.height > 0 else { return nil }
+    let useDark = ["TOR", "TBL"].contains(code)
+    guard let source = UIImage(named: code + (useDark ? "_dark" : "_light")),
+          source.size.height > 0 else { return nil }
+    if trimPadding {
+      // Normalize the transparent margins in the different club SVGs.
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      let canvas = CGSize(width: 96, height: 96)
+      let raster = UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
+        let ratio = min(96 / source.size.width, 96 / source.size.height)
+        source.draw(in: CGRect(x: 0, y: 0, width: source.size.width * ratio, height: source.size.height * ratio))
+      }
+      if let image = raster.cgImage,
+         let mask = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8,
+                              bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+         let bytes = mask.data?.assumingMemoryBound(to: UInt8.self) {
+        mask.clear(CGRect(origin: .zero, size: canvas))
+        mask.draw(image, in: CGRect(origin: .zero, size: canvas))
+        var left = 96, top = 96, right = -1, bottom = -1
+        for y in 0..<96 {
+          for x in 0..<96 where bytes[(y * 96 + x) * 4 + 3] > 8 {
+            left = min(left, x)
+            right = max(right, x)
+            top = min(top, y)
+            bottom = max(bottom, y)
+          }
+        }
+        if right >= left, bottom >= top,
+           let crop = image.cropping(to: CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)) {
+          return UIImage(cgImage: crop)
+        }
+      }
+    }
     let size = CGSize(width: height * min(1.5, source.size.width / source.size.height), height: height)
     let format = UIGraphicsImageRendererFormat()
     format.scale = min(scale, 3)
@@ -125,7 +166,7 @@ private struct WidgetLogo: View {
   }
 }
 private extension Game {
-  var widgetClock: String {
+  var widgetPeriod: String {
     let label: String
     switch periodDescriptor?.periodType {
     case "SO": return "SO"
@@ -135,7 +176,17 @@ private extension Game {
     default:
       label = periodDescriptor?.number.map(ord) ?? ""
     }
-    let remaining = clock?.inIntermission == true ? "INT" : (clock?.timeRemaining ?? "--:--")
+    return label
+  }
+
+  var widgetTime: String {
+    clock?.inIntermission == true ? "INT" : (clock?.timeRemaining ?? "--:--")
+  }
+
+  var widgetClock: String {
+    let label = widgetPeriod
+    if label == "SO" { return label }
+    let remaining = widgetTime
     return label.isEmpty ? remaining : label + " " + remaining
   }
 }
@@ -176,7 +227,8 @@ struct Panels: View {
         }.frame(maxWidth: .infinity).padding(.horizontal, 7)
       }
     }.padding(.horizontal, 4).padding(.vertical, large ? 16 : 10)
-      .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.68)
+      .foregroundStyle(.white)
+      .lineLimit(1).minimumScaleFactor(0.68)
   }
 
   @ViewBuilder private func header(_ t: Team, _ code: String, _ right: Bool) -> some View {
@@ -235,69 +287,284 @@ struct Panels: View {
 struct Live: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: Match.self) { context in
-      Banner(state: context.state).widgetURL(URL(string: "twoclubs://" + context.state.code))
+      LivePresentation(state: context.state, stale: context.isStale)
+        .widgetURL(URL(string: "twoclubs://" + context.state.code))
     } dynamicIsland: { ctx in
       let c = ctx.state.code
       let g = ctx.state.game
       return DynamicIsland {
-        DynamicIslandExpandedRegion(.bottom) { Banner(state: ctx.state) }
+        DynamicIslandExpandedRegion(.bottom) { Banner(state: ctx.state, stale: ctx.isStale) }
       } compactLeading: {
-        WidgetLogo(code: c, height: 15)
-      } compactTrailing: {
         if g.live || g.done {
-          Text("\(g.side(c).score ?? 0)-\(g.other(c).score ?? 0) \(g.done ? g.result(c) : g.period)")
-            .font(.caption2.bold())
+          CompactScores(first: g.side(c), second: g.other(c))
         } else {
-          Text("vs " + g.other(c).abbrev).font(.caption2.bold())
+          HStack(spacing: 1) {
+            WidgetLogo(code: c, height: 16).frame(width: 16)
+            WidgetLogo(code: g.other(c).abbrev, height: 16).frame(width: 16)
+          }
+        }
+      } compactTrailing: {
+        if g.live {
+          VStack(spacing: 1) {
+            Text(g.widgetPeriod.isEmpty ? "LIVE" : g.widgetPeriod)
+              .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+            if g.widgetPeriod != "SO" {
+              Text(g.widgetTime).font(.system(size: 11, weight: .bold)).monospacedDigit()
+            }
+          }.lineLimit(1).minimumScaleFactor(0.7)
+        } else if g.done {
+          Text(g.result(c)).font(.caption2.bold())
+        } else {
+          Text(fmt(g.startTimeUTC, "h:mm a")).font(.caption2.bold()).minimumScaleFactor(0.75)
         }
       } minimal: {
-        WidgetLogo(code: c, height: 14).overlay(alignment: .topTrailing) {
-          if g.live { Circle().fill(.red).frame(width: 6, height: 6) }
-        }
+        VStack(spacing: 0) {
+          Text(c)
+          Text(g.other(c).abbrev)
+        }.font(.system(size: 9, weight: .bold)).lineLimit(1).minimumScaleFactor(0.75)
       }
       .widgetURL(URL(string: "twoclubs://" + c))
     }
   }
 }
-struct Banner: View {
+
+private struct LivePresentation: View {
+  @Environment(\.isActivityFullscreen) private var fullscreen
   let state: Match.ContentState
-  @Environment(\.colorScheme) var mode
+  let stale: Bool
+
   var body: some View {
-    let g = state.game
-    let c = state.code
-    let o = g.other(c).abbrev
-    HStack(spacing: 5) {
-      VStack {
-        WidgetLogo(code: c, height: 22)
-        if g.live { Text("● LIVE").font(.caption2.bold()).foregroundStyle(red(mode == .dark)) }
-      }
-      if g.live || g.done {
-        Strip(g: g, c: c)
-      } else {
-        VStack(spacing: 3) {
-          Text(g.awayTeam.abbrev + " @ " + g.homeTeam.abbrev).font(.headline)
-          Text("Scheduled " + fmt(g.startTimeUTC, "h:mm a 'ET'")).font(.caption)
-          Text("Open for live scores").font(.caption2).foregroundStyle(.secondary)
+    if fullscreen {
+      Banner(state: state, stale: stale, large: true)
+        .background(scoreboardBackground(state.game))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 8)
+        .activityBackgroundTint(.black)
+    } else {
+      Group {
+        if #available(iOS 18, *) {
+          ActivityCard(state: state, stale: stale)
+        } else {
+          Banner(state: state, stale: stale)
         }
       }
-      WidgetLogo(code: o, height: 22)
-      Text(Snapshot.read().team(o)?.common ?? o).font(.caption.bold()).minimumScaleFactor(0.7)
-        .lineLimit(2)
-    }.padding(10).frame(maxWidth: .infinity)
+      .background(scoreboardBackground(state.game))
+      .activityBackgroundTint(.clear)
+    }
+  }
+}
+
+private struct CompactScores: View {
+  let first: Side
+  let second: Side
+
+  var body: some View {
+    ViewThatFits {
+      pair(logo: 17, digits: 11)
+      pair(logo: 16, digits: 10)
+      pair(logo: 15, digits: 10)
+      pair(logo: 14, digits: 10)
+      pair(logo: 13, digits: 9)
+      pair(logo: 12, digits: 9)
+    }
+  }
+
+  private func pair(logo: CGFloat, digits: CGFloat) -> some View {
+    VStack(spacing: 0) {
+      row(first, logo: logo, digits: digits)
+      row(second, logo: logo, digits: digits)
+    }
+  }
+
+  private func row(_ side: Side, logo: CGFloat, digits: CGFloat) -> some View {
+    HStack(spacing: 1) {
+      WidgetLogo(code: side.abbrev, height: logo, trimPadding: true)
+      Text(side.score.map(String.init) ?? "–")
+        .font(.system(size: min(14, logo - 1), weight: .bold, design: .rounded))
+        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+        .frame(width: digits)
+    }
+    .padding(.leading, 2)
+    .padding(.trailing, 1)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+@available(iOS 18, *)
+private struct AdaptiveLive: Widget {
+  var body: some WidgetConfiguration {
+    Live().body.supplementalActivityFamilies([.small])
+  }
+}
+
+@available(iOS 18, *)
+private struct ActivityCard: View {
+  @Environment(\.activityFamily) private var family
+  let state: Match.ContentState
+  let stale: Bool
+
+  var body: some View {
+    if family == .small {
+      watchScoreboard
+    } else {
+      Banner(state: state, stale: stale)
+    }
+  }
+
+  private let clubWidth: CGFloat = 32
+
+  private var watchScoreboard: some View {
+    let g = state.game
+    let playing = g.live || g.done
+    let away = g.awayTeam.sog.map(String.init) ?? "–"
+    let home = g.homeTeam.sog.map(String.init) ?? "–"
+    return VStack(spacing: 2) {
+      HStack(spacing: 2) {
+        club(g.awayTeam)
+        if playing { goals(g.awayTeam) }
+        Text(g.done ? "Final" : g.live ? g.widgetClock : fmt(g.startTimeUTC, "h:mm a"))
+          .font(.system(size: 13, weight: .semibold, design: .rounded))
+          .frame(maxWidth: .infinity)
+        if playing { goals(g.homeTeam) }
+        club(g.homeTeam)
+      }
+      HStack(spacing: 5) {
+        Text(g.awayTeam.abbrev).frame(width: clubWidth)
+        Spacer(minLength: 0)
+        if g.id == Match.demoID {
+          Text("DEMO")
+        } else if stale && g.live {
+          Text("Stale")
+        } else if let situation = g.activeSituation {
+          IceIndicators(situation: situation, compact: true)
+        } else if playing {
+          Text("SOG " + away + " - " + home)
+        } else {
+          Text("ET")
+        }
+        Spacer(minLength: 0)
+        Text(g.homeTeam.abbrev).frame(width: clubWidth)
+      }.font(.system(size: 11, weight: .semibold)).opacity(0.86)
+    }
+    .padding(.horizontal, 7).padding(.vertical, 4)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .foregroundStyle(.white).monospacedDigit().lineLimit(1).minimumScaleFactor(0.68)
+  }
+
+  private func club(_ side: Side) -> some View {
+    WidgetLogo(code: side.abbrev, height: clubWidth)
+      .frame(width: clubWidth, height: clubWidth)
+  }
+
+  private func goals(_ side: Side) -> some View {
+    Text(side.score.map(String.init) ?? "–")
+      .font(.system(size: 21, weight: .bold, design: .rounded))
+  }
+}
+
+private struct IceIndicators: View {
+  let situation: IceSituation
+  var compact = false
+
+  var body: some View {
+    let away = situation.indicators(away: true)
+    let home = situation.indicators(away: false)
+    let short = compact || away.count + home.count > 1
+    HStack(spacing: 3) {
+      if !away.isEmpty { Image(systemName: "arrowtriangle.left.fill").imageScale(.small) }
+      labels(away, short: short)
+      if !away.isEmpty && !home.isEmpty { Text("·") }
+      labels(home, short: short)
+      if !home.isEmpty { Image(systemName: "arrowtriangle.right.fill").imageScale(.small) }
+    }.font(.system(size: 11, weight: .bold))
+  }
+
+  private func labels(_ tags: [String], short: Bool) -> some View {
+    ForEach(tags, id: \.self) { tag in
+      let name = tag == "PP" ? "Power Play" : "Empty Net"
+      Text(short ? tag : name).foregroundStyle(tag == "PP" ? ink("80EAFF") : ink("FFD176"))
+        .accessibilityLabel(name)
+    }
+  }
+}
+
+private extension Game {
+  var activeSituation: IceSituation? {
+    guard live, clock?.inIntermission != true, periodDescriptor?.periodType != "SO",
+          let situation, !situation.indicators(away: true).isEmpty ||
+            !situation.indicators(away: false).isEmpty else { return nil }
+    return situation
+  }
+}
+
+private func scoreboardBackground(_ game: Game) -> some View {
+  LinearGradient(colors: [
+    ink(colors[game.awayTeam.abbrev] ?? "123973").opacity(0.50),
+    ink("10141D"),
+    ink(colors[game.homeTeam.abbrev] ?? "123973").opacity(0.50)
+  ], startPoint: .leading, endPoint: .trailing)
+  .background(Color.black)
+  .overlay(LinearGradient(colors: [.white.opacity(0.06), .clear, .black.opacity(0.20)],
+                          startPoint: .top, endPoint: .bottom))
+}
+
+struct Banner: View {
+  let state: Match.ContentState
+  let stale: Bool
+  var large = false
+
+  private func team(_ side: Side) -> some View {
+    VStack(spacing: 2) {
+      WidgetLogo(code: side.abbrev, height: large ? 52 : 32, trimPadding: large)
+      Text(side.abbrev).font(.system(size: large ? 15 : 11, weight: .bold)).tracking(0.5)
+    }.frame(width: large ? 64 : 52)
+  }
+
+  private func score(_ side: Side) -> some View {
+    VStack(spacing: 1) {
+      Text(side.score.map(String.init) ?? "–")
+        .font(.system(size: large ? 46 : 30, weight: .bold, design: .rounded))
+      Text("SOG " + (side.sog.map(String.init) ?? "–"))
+        .font(.system(size: large ? 13 : 10, weight: .medium)).opacity(0.78)
+    }.frame(width: large ? 60 : 43).minimumScaleFactor(0.7)
+  }
+
+  var body: some View {
+    let g = state.game
+    let playing = g.live || g.done
+    HStack(spacing: 0) {
+      team(g.awayTeam)
+      if playing { score(g.awayTeam) }
+      VStack(spacing: 4) {
+        if g.id == Match.demoID {
+          Text("DEMO").font(.caption2.bold()).foregroundStyle(.secondary)
+        } else if let situation = g.activeSituation, !stale {
+          IceIndicators(situation: situation)
+        } else if !g.live || stale {
+          Text(g.live ? "Tap to refresh" : "NHL").font(.caption2.bold()).opacity(0.8)
+        }
+        Text(g.done ? "Final" : g.live ? g.widgetClock : fmt(g.startTimeUTC, "h:mm a 'ET'"))
+          .font(.system(size: large ? 22 : 16, weight: .semibold, design: .rounded))
+        if !playing { Text("Tap for live scores").font(.caption2).opacity(0.8) }
+      }.frame(maxWidth: .infinity).minimumScaleFactor(0.65)
+      if playing { score(g.homeTeam) }
+      team(g.homeTeam)
+    }
+    .foregroundStyle(.white).lineLimit(1).monospacedDigit()
+    .padding(.horizontal, 10).padding(.vertical, large ? 22 : 8)
   }
 }
 
 private func recordWidgetEvent(_ key: String, _ entry: Entry) {
   let count = entry.s.games.count
-  prefs.set(fmt(Date(), "MMM d HH:mm:ss") + " ET · " + String(count) + " games", forKey: "widgetTest." + key)
+  let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+  prefs.set("Build " + build + " · " + fmt(Date(), "MMM d HH:mm:ss") + " ET · " + String(count) + " games", forKey: "widgetTest." + key)
 }
 
 // Independent cache-only widget to isolate provider and rendering failures.
 private struct LiteProvider: TimelineProvider {
   func placeholder(in context: Context) -> Entry {
-    var e = Entry(date: Date(), s: Snapshot(), clubs: ["NYR", "TOR"])
-    e.cachedFallback = true
-    return e
+    Entry(date: Date(), s: .read())
   }
   func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
     let e = Entry(date: Date(), s: .read())
@@ -315,31 +582,27 @@ private struct LiteScores: Widget {
   var body: some WidgetConfiguration {
     StaticConfiguration(kind: "HockeyScoresLite", provider: LiteProvider()) { e in
       VStack(spacing: 6) {
-        if e.cachedFallback {
-          Text("Opening saved scores").unredacted()
-        } else {
-          HStack(alignment: .top, spacing: 12) {
-            ForEach(e.clubs, id: \.self) { c in
-              VStack(alignment: .leading, spacing: 5) {
-                Text(c + "   " + (e.s.team(c)?.record ?? "")).font(.headline)
-                let games = Array(e.s.list(c, true).prefix(1)) + Array(e.s.list(c).prefix(2))
-                if games.isEmpty { Text("Open Games to refresh") }
-                ForEach(games, id: \.id) { game in
-                  HStack {
-                    Text((game.homeTeam.abbrev == c ? "vs " : "@ ") + game.other(c).abbrev)
-                    Spacer(minLength: 2)
-                    if game.done || game.live {
-                      Text((game.live ? "Live " : game.result(c) + " ") + String(game.side(c).score ?? 0) + "-" + String(game.other(c).score ?? 0))
-                    } else {
-                      Text(fmt(game.startTimeUTC, "M/d h:mm a"))
-                    }
+        HStack(alignment: .top, spacing: 12) {
+          ForEach(e.clubs, id: \.self) { c in
+            VStack(alignment: .leading, spacing: 5) {
+              Text(c + "   " + (e.s.team(c)?.record ?? "")).font(.headline)
+              let games = Array(e.s.list(c, true).prefix(1)) + Array(e.s.list(c).prefix(2))
+              if games.isEmpty { Text("Open Games to refresh") }
+              ForEach(games, id: \.id) { game in
+                HStack {
+                  Text((game.homeTeam.abbrev == c ? "vs " : "@ ") + game.other(c).abbrev)
+                  Spacer(minLength: 2)
+                  if game.done || game.live {
+                    Text((game.live ? "Live " : game.result(c) + " ") + String(game.side(c).score ?? 0) + "-" + String(game.other(c).score ?? 0))
+                  } else {
+                    Text(fmt(game.startTimeUTC, "M/d h:mm a"))
                   }
                 }
-              }.frame(maxWidth: .infinity, alignment: .leading)
-            }
+              }
+            }.frame(maxWidth: .infinity, alignment: .leading)
           }
-          Text(e.s.updated.map { "Saved " + fmt($0, "MMM d h:mm a") + " ET" } ?? "Open Games to refresh").opacity(0.8)
         }
+        Text(e.s.updated.map { "Saved " + fmt($0, "MMM d h:mm a") + " ET" } ?? "Open Games to refresh").opacity(0.8)
       }.font(.caption).lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(.white)
         .containerBackground(for: .widget) { Color(red: 0.03, green: 0.16, blue: 0.39) }
     }.configurationDisplayName("Hockey Scores Lite").description("Saved scores and upcoming games in Eastern time.").supportedFamilies([.systemMedium])

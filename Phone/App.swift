@@ -4,12 +4,23 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
+enum HockeyPage: Hashable {
+  case team(String)
+  case season(String, results: Bool)
+
+  var club: String {
+    switch self {
+    case .team(let code), .season(let code, _): return code
+    }
+  }
+}
+
 @MainActor final class Store: ObservableObject {
   @Published var s = Snapshot.read()
   @Published var teams = picks
-  @Published var homePath = [String]()
-  @Published var standingsPath = [String]()
-  var path: [String] {
+  @Published var homePath = [HockeyPage]()
+  @Published var standingsPath = [HockeyPage]()
+  var path: [HockeyPage] {
     get { tab == 0 ? homePath : tab == 1 ? standingsPath : [] }
     set {
       if tab == 0 { homePath = newValue }
@@ -19,8 +30,9 @@ import WidgetKit
   @Published var tab = 0
   @Published var league = false
   @Published var slot = 0
+  @Published var combined = false
   var visible: [String] {
-    if let last = path.last { return [last] }
+    if let last = path.last { return [last.club] }
     return tab == 0 ? teams : []
   }
   @Published var enabledSlots = prefs.array(forKey: "liveSlots") as? [Bool] ?? [true, true]
@@ -56,6 +68,75 @@ import WidgetKit
     Task { await activities() }
   }
 
+  @Published private(set) var restartErrors = [Int: String]()
+
+  func canRestart(_ game: Game) -> Bool {
+    game.live && followed.contains(where: { $0 == game.homeTeam.abbrev || $0 == game.awayTeam.abbrev })
+      && prefs.bool(forKey: "dismiss\(game.id)")
+  }
+
+  func restartActivity(_ id: Int) {
+    guard let game = s.games[id], canRestart(game),
+          let code = s.activityPlan(followed, now: Date())[id] else { return }
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+      restartErrors[id] = "Allow Live Activities for NY Leafs in iPhone Settings."
+      return
+    }
+    do {
+      if let existing = Activity<Match>.activities.first(where: {
+        $0.attributes.id == id && ($0.activityState == .active || $0.activityState == .stale)
+      }) {
+        watch(existing)
+      } else {
+        watch(try Activity.request(attributes: Match(id: id), content: content(game, code), pushType: nil))
+      }
+      prefs.removeObject(forKey: "dismiss\(id)")
+      restartErrors[id] = nil
+      Task { await load([], false, [id]) }
+    } catch {
+      restartErrors[id] = error.localizedDescription
+    }
+  }
+
+  @Published private(set) var demoActivity: Activity<Match>?
+  @Published private(set) var demoError: String?
+
+  func restoreDemo() {
+    demoActivity = Activity<Match>.activities.first {
+      $0.attributes.id == Match.demoID && ($0.activityState == .active || $0.activityState == .stale)
+    }
+    if let demoActivity { watch(demoActivity) }
+  }
+
+  func toggleDemo() async {
+    demoError = nil
+    if let demoActivity {
+      await demoActivity.end(nil, dismissalPolicy: .immediate)
+      restoreDemo()
+      return
+    }
+    restoreDemo()
+    guard demoActivity == nil else { return }
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+      demoError = "Allow Live Activities for NY Leafs in iPhone Settings."
+      return
+    }
+    let game = Game(id: Match.demoID, startTimeUTC: Date(),
+                    homeTeam: Side(abbrev: teams[1], score: 4, sog: 26),
+                    awayTeam: Side(abbrev: teams[0], score: 5, sog: 31),
+                    gameState: "LIVE", periodDescriptor: Period(number: 3, periodType: "REG"),
+                    clock: Clock(timeRemaining: "11:59", inIntermission: false))
+    let state = Match.ContentState(game: game, code: teams[0], primary: true)
+    do {
+      let demo = try Activity.request(attributes: Match(id: Match.demoID),
+                                      content: ActivityContent(state: state, staleDate: nil), pushType: nil)
+      demoActivity = demo
+      watch(demo)
+    } catch {
+      demoError = error.localizedDescription
+    }
+  }
+
   private var syncing = false
   private var needsSync = false
   func activities() async {
@@ -76,6 +157,7 @@ import WidgetKit
     activityMessage = nil
     for a in Activity<Match>.activities {
       let id = a.attributes.id
+      if id == Match.demoID { continue }
       guard a.activityState != .ended && a.activityState != .dismissed else { continue }
       let old = a.content.state
       if let g = s.games[id], g.done, followed.contains(old.code) {
@@ -154,8 +236,16 @@ import WidgetKit
     Task {
       defer { watched.remove(a.id) }
       for await state in a.activityStateUpdates {
+        if a.attributes.id == Match.demoID {
+          if state == .ended || state == .dismissed {
+            if demoActivity?.id == a.id { demoActivity = nil }
+            return
+          }
+          continue
+        }
         if state == .ended { return }
         if state == .dismissed && watched.contains(a.id) {
+          objectWillChange.send()
           prefs.set(true, forKey: "dismiss\(a.attributes.id)")
           return
         }
@@ -203,7 +293,7 @@ struct Root: View {
       stack(1, path: $m.standingsPath).tabItem { Label("Standings", systemImage: "list.number") }.tag(1)
       section(2).tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
     }
-    .onOpenURL { url in if let c = url.host?.uppercased(), colors[c] != nil { m.tab = 0; m.homePath = [c] } }
+    .onOpenURL { url in if let c = url.host?.uppercased(), colors[c] != nil { m.tab = 0; m.homePath = [.team(c)] } }
     .onAppear {
       if !prefs.bool(forKey: "scheduled") {
         m.submit("league.refresh", Date().addingTimeInterval(43200))
@@ -212,6 +302,12 @@ struct Root: View {
     }
     .task(id: "\(phase)-\(m.monitored)") {
       guard phase == .active else { return }
+      let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+      if let build, prefs.string(forKey: "widgetReloadBuild") != build {
+        WidgetCenter.shared.reloadAllTimelines()
+        prefs.set(build, forKey: "widgetReloadBuild")
+      }
+      m.restoreDemo()
       m.s = Snapshot.read()
       m.schedule()
       await m.activities()
@@ -239,7 +335,7 @@ struct Root: View {
   }
 
   private struct SideSelection<Content: View>: View {
-    let second: Bool
+    let selection: Int
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
@@ -252,8 +348,8 @@ struct Root: View {
           Capsule()
             .fill(scheme == .dark ? Color.black.opacity(0.58) : Color.black.opacity(0.11))
             .frame(width: 44, height: 44)
-            .offset(x: !vertical && second ? 44 : 0, y: vertical && second ? 44 : 0)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.27), value: second)
+            .offset(x: vertical ? 0 : CGFloat(selection) * 44, y: vertical ? CGFloat(selection) * 44 : 0)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.27), value: selection)
             .allowsHitTesting(false)
         }
         .padding(2)
@@ -288,14 +384,19 @@ struct Root: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
-  private func stack(_ tab: Int, path: Binding<[String]>) -> some View {
+  private func stack(_ tab: Int, path: Binding<[HockeyPage]>) -> some View {
     NavigationStack(path: path) {
       section(tab)
-      .navigationDestination(for: String.self) { c in
+      .navigationDestination(for: HockeyPage.self) { page in
         GeometryReader { geo in
-          ScrollView {
-            Card(c: c, w: max(1, min(600, geo.size.width - 20))).padding(.vertical).frame(
-              maxWidth: .infinity)
+          let width = max(1, min(600, geo.size.width - 20))
+          switch page {
+          case .team(let code):
+            ScrollView {
+              Card(c: code, w: width).padding(.vertical).frame(maxWidth: .infinity)
+            }
+          case .season(let code, let results):
+            SeasonPage(c: code, w: width, done: results).frame(maxWidth: .infinity)
           }
         }
         .background(Color(uiColor: .systemGroupedBackground)).navigationBarTitleDisplayMode(.inline)
@@ -309,7 +410,7 @@ struct Root: View {
               Label("Home", systemImage: "house").labelStyle(.titleAndIcon)
             }
           }
-          Refresh()
+          if case .team = page { Refresh() }
         }
       }
     }
@@ -355,28 +456,29 @@ struct Root: View {
   private func teamButton(_ index: Int) -> some View {
     let code = m.teams[index]
     let title = m.s.team(code)?.name ?? code
-    return Button { m.slot = index } label: {
+    let selected = !m.combined && m.slot == index
+    return Button { m.combined = false; m.slot = index } label: {
       toolbarLogo(code)
         .resizable().scaledToFit().frame(width: switchGlyph, height: switchGlyph)
-        .opacity(m.slot == index ? 1 : 0.7)
+        .opacity(selected ? 1 : 0.7)
         .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .accessibilityLabel(title)
-    .accessibilityAddTraits(m.slot == index ? .isSelected : [])
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   @ToolbarContentBuilder
-  private func sideSwitcher<Content: View>(second: Bool, @ViewBuilder content: @escaping () -> Content) -> some ToolbarContent {
+  private func sideSwitcher<Content: View>(selection: Int, @ViewBuilder content: @escaping () -> Content) -> some ToolbarContent {
     if #available(iOS 27.1, *) {
       ToolbarItem(placement: .topBarTrailing) {
-        SideSelection(second: second, content: content)
+        SideSelection(selection: selection, content: content)
       }.sharedBackgroundVisibility(.hidden).axisBehavior(.verticalPreferred)
     } else if #available(iOS 26.0, *) {
       ToolbarItem(placement: .topBarTrailing) {
-        SideSelection(second: second, content: content)
+        SideSelection(selection: selection, content: content)
       }.sharedBackgroundVisibility(.hidden)
     } else {
-      ToolbarItem(placement: .topBarTrailing) { SideSelection(second: second, content: content) }
+      ToolbarItem(placement: .topBarTrailing) { SideSelection(selection: selection, content: content) }
     }
   }
 
@@ -390,8 +492,25 @@ struct Root: View {
         .padding(.trailing, max(0, -layout.balance))
         .toolbar {
           if tab == 0 {
-            if !layout.split {
-              sideSwitcher(second: m.slot == 1) {
+            if layout.split {
+              ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                  m.combined.toggle()
+                } label: {
+                  Label(m.combined ? "Team cards" : "Combined schedule",
+                        systemImage: m.combined ? "rectangle.split.2x1" : "calendar")
+                }
+              }
+            } else {
+              sideSwitcher(selection: m.combined ? 0 : m.slot + 1) {
+                Button { m.combined = true } label: {
+                  Image(systemName: "calendar")
+                    .resizable().scaledToFit().frame(width: switchGlyph, height: switchGlyph)
+                    .foregroundStyle(m.combined ? Color.accentColor : Color.primary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Combined schedule")
+                .accessibilityAddTraits(m.combined ? .isSelected : [])
                 teamButton(0)
                 teamButton(1)
               }
@@ -403,7 +522,7 @@ struct Root: View {
               Refresh().labelStyle(.iconOnly)
             }
           } else if tab == 1 {
-            sideSwitcher(second: m.league) {
+            sideSwitcher(selection: m.league ? 1 : 0) {
               standingsButton(false, "Division", "square.grid.2x2")
               standingsButton(true, "League", "trophy")
             }
@@ -416,31 +535,40 @@ struct Root: View {
     ScrollView {
       if tab == 0 {
         VStack(spacing: 12) {
-          HStack(alignment: .top, spacing: layout.gutter) {
-            ForEach(0..<2, id: \.self) { i in
-              if layout.split || m.slot == i {
-                Card(c: m.teams[i], w: layout.card).id(m.teams[i])
+          if m.combined {
+            VStack(spacing: 16) {
+              Section {
+                CombinedSchedule(width: min(layout.content, 600))
+              } header: {
+                PageTitle(title: "Combined Schedule")
+              }
+            }.frame(width: min(layout.content, 600)).padding(.top, 20)
+          } else {
+            HStack(alignment: .top, spacing: layout.gutter) {
+              ForEach(0..<2, id: \.self) { i in
+                if layout.split || m.slot == i {
+                  Card(c: m.teams[i], w: layout.card).id(m.teams[i])
+                }
               }
             }
           }
           Text("Updated " + (m.s.updated.map { fmt($0, "MMM d, h:mm a 'ET'") } ?? "never"))
             .font(.caption).foregroundStyle(.secondary).padding(.bottom, 12)
-        }.padding(.top, 12).frame(width: layout.content).frame(maxWidth: .infinity)
+        }.padding(.top, m.combined ? 0 : 12).frame(width: layout.content).frame(maxWidth: .infinity)
       } else if tab == 1 {
         Standings(layout: layout, league: m.league).id(m.league).padding(.top, 12)
       } else {
         VStack(alignment: .leading, spacing: 16) {
-          Text("Settings").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+          PageTitle(title: "Settings")
           Text("My teams").font(.headline)
-          let fields = layout.split
-            ? AnyLayout(HStackLayout(spacing: layout.gutter))
-            : AnyLayout(VStackLayout(spacing: 12))
-          fields {
-            ClubMenu(i: 0)
+          let gap: CGFloat = layout.content < 480 ? 6 : 12
+          let fieldWidth = (min(820, layout.content) - 44) / 2 - gap
+          HStack(spacing: gap) {
+            ClubMenu(i: 0, width: fieldWidth)
             Button {
               m.select(0, m.teams[1])
             } label: {
-              Image(systemName: layout.split ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
+              Image(systemName: "arrow.left.arrow.right")
                 .font(.body.weight(.semibold))
                 .frame(width: 44, height: 44)
                 .background(Color.accentColor.opacity(0.15), in: Circle())
@@ -449,7 +577,7 @@ struct Root: View {
             .buttonStyle(.plain)
             .foregroundStyle(Color.accentColor)
             .accessibilityLabel("Swap primary and secondary teams")
-            ClubMenu(i: 1)
+            ClubMenu(i: 1, width: fieldWidth)
           }
           Text("Changes save automatically and update Home and your widget. Choosing the other team swaps their positions.")
             .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -475,6 +603,17 @@ struct Root: View {
           } else {
             Text("Open NY Leafs during a game to start its Live Activity.").font(.footnote)
           }
+          Button {
+            Task { await m.toggleDemo() }
+          } label: {
+            Label(m.demoActivity == nil ? "Start Demo Live Activity" : "End Demo Live Activity",
+                  systemImage: m.demoActivity == nil ? "play.circle" : "stop.circle")
+              .frame(maxWidth: .infinity, minHeight: 32)
+          }
+          .buttonStyle(.bordered)
+          Text("Preview a sample score with your two teams. The demo clock stays at 11:59.")
+            .font(.footnote).foregroundStyle(.secondary)
+          if let error = m.demoError { Text(error).font(.footnote).foregroundStyle(.orange) }
           if let message = m.activityMessage { Text(message).font(.footnote).foregroundStyle(.orange) }
           Divider()
           DisclosureGroup("Widget diagnostics") {
@@ -509,7 +648,7 @@ struct Refresh: View {
     Button {
       busy = true
       Task {
-        await m.load(m.teams + m.path.suffix(1), true)
+        await m.load(m.teams + m.path.suffix(1).map(\.club), true)
         busy = false
       }
     } label: {

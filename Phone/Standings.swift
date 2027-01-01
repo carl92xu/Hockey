@@ -49,7 +49,7 @@ struct Standings: View {
         let color = t.color(dark)
         let special = ["NYR": "4b2438", "TOR": "1e3d73"]
         Button {
-          m.path.append(t.id)
+          m.path.append(.team(t.id))
         } label: {
           row(name, t)
         }.buttonStyle(.plain)

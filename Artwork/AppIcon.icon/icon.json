@@ -1,0 +1,86 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.04706,0.13725,0.41961,1.00000",
+      "srgb:0.01961,0.03922,0.21176,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 1
+      }
+    }
+  },
+  "groups": [
+    {
+      "name": "Maple Leaf",
+      "layers": [
+        {
+          "name": "Maple Leaf",
+          "image-name": "03-Maple-Leaf.svg",
+          "glass": true,
+          "hidden": false
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.2
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.08
+      }
+    },
+    {
+      "name": "Red Sash",
+      "layers": [
+        {
+          "name": "Red Sash",
+          "image-name": "02-Red-Sash.svg",
+          "glass": true,
+          "hidden": false
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.2
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.12
+      }
+    },
+    {
+      "name": "Rangers Shield",
+      "layers": [
+        {
+          "name": "Rangers Shield",
+          "image-name": "01-Shield.svg",
+          "glass": true,
+          "hidden": false
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.2
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.1
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

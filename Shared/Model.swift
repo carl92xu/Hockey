@@ -20,6 +20,7 @@ func ink(_ hex: String) -> Color {
 }
 func red(_ dark: Bool) -> Color { ink(dark ? "ff453a" : "d70015") }
 func resultColor(_ s: String, _ dark: Bool) -> Color {
+  if s == "OTW" { return ink(dark ? "42DFDE" : "007577") }
   if s == "W" { return dark ? ink("3ecf8e") : .green }
   return ink(s == "L" ? (dark ? "f0567a" : "d70015") : "f59e0b")
 }
@@ -86,6 +87,18 @@ struct Clock: Codable, Hashable {
   var inIntermission: Bool?
 }
 struct Station: Codable, Hashable { var network: String? }
+struct IceSituation: Codable, Hashable {
+  struct Club: Codable, Hashable {
+    var situationDescriptions: [String]?
+  }
+  var awayTeam, homeTeam: Club?
+
+  func indicators(away: Bool) -> [String] {
+    let tags = (away ? awayTeam : homeTeam)?.situationDescriptions ?? []
+    return ["PP", "EN"].filter { tags.contains($0) }
+  }
+}
+
 struct Game: Codable, Identifiable, Hashable {
   var id: Int
   var startTimeUTC: Date
@@ -95,6 +108,7 @@ struct Game: Codable, Identifiable, Hashable {
   var periodDescriptor: Period?
   var gameOutcome: Outcome?
   var clock: Clock?
+  var situation: IceSituation?
   var tvBroadcasts: [Station]?
   var fetched: Date?
   var url: URL { URL(string: "https://www.nhl.com/gamecenter/\(id)")! }
@@ -119,12 +133,13 @@ struct Game: Codable, Identifiable, Hashable {
       ).day ?? 0
     if !done || small {
       if n == 0 { return "TODAY" }
-      if n == 1 { return "TMR" }
+      if n == 1 { return small ? "TMR" : "Tomorrow" }
     }
     return fmt(startTimeUTC, small ? "EEE" : n < -7 ? "MMM d" : "EEE, MMM d")
   }
 }
 struct Match: ActivityAttributes {
+  static let demoID = -1
   var id: Int
   struct ContentState: Codable, Hashable {
     var game: Game
@@ -220,6 +235,14 @@ actor Feed {
       for await (c, s) in group { if let games = s?.games, !games.isEmpty { batches[c] = games } }
     }
     var ids = Set(poll)
+    // The season feed can lag the game center around puck drop.
+    let now = Date()
+    for club in clubs {
+      for game in old.list(club) where game.live ||
+        (0..<14400).contains(now.timeIntervalSince(game.startTimeUTC)) {
+        ids.insert(game.id)
+      }
+    }
     for games in batches.values {
       for g in games where g.live || (g.done && old.games[g.id]?.done == false) { ids.insert(g.id) }
     }
@@ -227,6 +250,18 @@ actor Feed {
     await withTaskGroup(of: Game?.self) { group in
       for id in ids { group.addTask { await self.detail(id) } }
       for await g in group { if let g, g.live || g.done { details.append(g) } }
+    }
+    // Some landing responses omit the situation. Only merge a matching live snapshot.
+    if details.contains(where: { $0.live && $0.situation == nil && $0.clock?.inIntermission != true }),
+       let scores: Season = await get("score/now") {
+      for i in details.indices where details[i].live && details[i].situation == nil {
+        let game = details[i]
+        if let current = scores.games.first(where: { $0.id == game.id && $0.live }),
+           current.periodDescriptor?.number == game.periodDescriptor?.number,
+           current.clock?.timeRemaining == game.clock?.timeRemaining {
+          details[i].situation = current.situation
+        }
+      }
     }
     let rows = await standings
     var s = Snapshot.read()
@@ -245,7 +280,7 @@ actor Feed {
             g.homeTeam.sog = prior.homeTeam.sog ?? g.homeTeam.sog
             g.awayTeam.sog = prior.awayTeam.sog ?? g.awayTeam.sog
           }
-          if prior.live && g.live { continue }
+          if prior.live && !g.done { continue }
         }
         s.games[g.id] = g
       }
