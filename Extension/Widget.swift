@@ -85,20 +85,21 @@ private struct ScoreFace: View {
 
   var body: some View {
     Panels(e: e).containerBackground(for: .widget) {
-      back(e.clubs)
+      teamGradient(e.clubs)
     }
-  }
-
-  @ViewBuilder func back(_ clubs: [String]) -> some View {
-    let ends = clubs.map { code in
-      ink(code == "NYR" ? "D80D40" : code == "TOR" ? "0858BD" : colors[code] ?? "0038A8")
-    }
-    LinearGradient(colors: [ends.first ?? .blue, ink("451F60"), ends.last ?? .blue],
-                   startPoint: .leading, endPoint: .trailing)
-      .overlay(LinearGradient(colors: [.white.opacity(0.045), .clear, ink("050D23").opacity(0.44)],
-                              startPoint: .top, endPoint: .bottom))
   }
 }
+
+@ViewBuilder private func teamGradient(_ clubs: [String]) -> some View {
+  let ends = clubs.map { code in
+    ink(code == "NYR" ? "D80D40" : code == "TOR" ? "0858BD" : colors[code] ?? "0038A8")
+  }
+  LinearGradient(colors: [ends.first ?? .blue, ink("451F60"), ends.last ?? .blue],
+                 startPoint: .leading, endPoint: .trailing)
+    .overlay(LinearGradient(colors: [.white.opacity(0.045), .clear, ink("050D23").opacity(0.44)],
+                            startPoint: .top, endPoint: .bottom))
+}
+
 // Keep the widget image payload proportional to the displayed logo.
 private struct WidgetLogo: View {
   let code: String
@@ -318,10 +319,7 @@ struct Live: Widget {
           Text(fmt(g.startTimeUTC, "h:mm a")).font(.caption2.bold()).minimumScaleFactor(0.75)
         }
       } minimal: {
-        VStack(spacing: 0) {
-          Text(c)
-          Text(g.other(c).abbrev)
-        }.font(.system(size: 9, weight: .bold)).lineLimit(1).minimumScaleFactor(0.75)
+        CompactScores(first: g.side(c), second: g.other(c))
       }
       .widgetURL(URL(string: "twoclubs://" + c))
     }
@@ -335,10 +333,11 @@ private struct LivePresentation: View {
 
   var body: some View {
     if fullscreen {
-      Banner(state: state, stale: stale, large: true)
-        .background(scoreboardBackground(state.game))
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .padding(.horizontal, 8)
+      StandByScoreboard(state: state, stale: stale)
+        .background {
+          teamGradient([state.game.awayTeam.abbrev, state.game.homeTeam.abbrev])
+            .ignoresSafeArea()
+        }
         .activityBackgroundTint(.black)
     } else {
       Group {
@@ -508,6 +507,124 @@ private func scoreboardBackground(_ game: Game) -> some View {
                           startPoint: .top, endPoint: .bottom))
 }
 
+private struct WinChanceChart: View {
+  let game: Game
+  let stale: Bool
+
+  // Equal-strength Poisson scoring, three goals per team per 60 minutes.
+  // Split ties evenly at the end of regulation.
+  private var awayChance: Int? {
+    guard game.live, !stale else { return nil }
+    if let chance = game.espnAwayPercent { return chance }
+    guard let a = game.awayTeam.score, let h = game.homeTeam.score,
+          let period = game.periodDescriptor?.number, (1...3).contains(period),
+          let clock = game.clock else { return nil }
+    var seconds = (3 - period) * 1200
+    if clock.inIntermission != true {
+      let parts = (clock.timeRemaining ?? "").split(separator: ":")
+      guard parts.count == 2, let m = Int(parts[0]), let s = Int(parts[1]),
+            (0...20).contains(m), (0...59).contains(s) else { return nil }
+      seconds += m * 60 + s
+    }
+    let mean = Double(seconds) / 1200
+    var probabilities = [exp(-mean)]
+    for k in 1...24 {
+      probabilities.append(probabilities[k - 1] * mean / Double(k))
+    }
+    var win = 0.0
+    for (i, p) in probabilities.enumerated() {
+      for (j, q) in probabilities.enumerated() {
+        if a + i > h + j { win += p * q }
+        else if a + i == h + j { win += p * q / 2 }
+      }
+    }
+    return min(99, max(1, Int((100 * win).rounded())))
+  }
+
+  var body: some View {
+    if let away = awayChance {
+      let source = game.espnAwayPercent == nil ? "NY Leafs" : "ESPN"
+      VStack(spacing: 4) {
+        HStack {
+          Text("\(away)%")
+          Spacer(minLength: 4)
+          Text("Win chance · \(source)")
+            .font(.system(size: 11, weight: .semibold)).opacity(0.9)
+            .minimumScaleFactor(0.7)
+          Spacer(minLength: 4)
+          Text("\(100 - away)%")
+        }
+        .font(.system(size: 14, weight: .bold, design: .rounded))
+        .monospacedDigit().lineLimit(1)
+        GeometryReader { geo in
+          let gap: CGFloat = (1...99).contains(away) ? 2 : 0
+          let width = max(0, geo.size.width - gap)
+          let left = width * CGFloat(away) / 100
+          HStack(spacing: gap) {
+            Capsule().fill(.white).frame(width: left)
+            Capsule().fill(.white.opacity(0.5)).frame(width: width - left)
+          }
+        }.frame(height: 5)
+      }
+      .foregroundStyle(.white)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("Win chance, \(source), \(game.awayTeam.abbrev) \(away) percent, \(game.homeTeam.abbrev) \(100 - away) percent")
+    }
+  }
+}
+
+private struct StandByScoreboard: View {
+  let state: Match.ContentState
+  let stale: Bool
+  private var game: Game { state.game }
+
+  @ViewBuilder private func stat(_ label: String, _ away: Int?, _ home: Int?, suffix: String = "") -> some View {
+    if let away, let home {
+      HStack {
+        Text(String(away) + suffix)
+        Spacer()
+        Text(String(home) + suffix)
+      }
+      .font(.system(size: 14, weight: .bold, design: .rounded))
+      .overlay {
+        Text(label).font(.system(size: 10, weight: .semibold)).tracking(0.8).opacity(0.88)
+      }
+    }
+  }
+
+  private func comparisons(rows: Int) -> some View {
+    let a = game.awayStats
+    let h = game.homeStats
+    return VStack(spacing: 4) {
+      stat("SHOTS ON GOAL", game.awayTeam.sog, game.homeTeam.sog)
+      if rows >= 2 { stat("HITS", a?.hits, h?.hits) }
+      if rows >= 3 { stat("BLOCKED SHOTS", a?.blocks, h?.blocks) }
+      if rows >= 4 { stat("FACEOFF WIN %", a?.faceoffs, h?.faceoffs, suffix: "%") }
+    }.padding(.horizontal, 28)
+  }
+
+  var body: some View {
+    VStack(spacing: 10) {
+      Banner(state: state, stale: stale, large: true)
+      if game.live || game.done {
+        ViewThatFits(in: .vertical) {
+          comparisons(rows: 4)
+          comparisons(rows: 3)
+          comparisons(rows: 2)
+          comparisons(rows: 1)
+        }
+      } else {
+        Text(fmt(game.startTimeUTC, "EEEE, MMM d")).font(.headline)
+        if !game.tv.isEmpty { Text(game.tv).font(.caption.bold()) }
+      }
+    }
+    .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.white)
+    .monospacedDigit()
+    .padding(.vertical, 14)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
 struct Banner: View {
   let state: Match.ContentState
   let stale: Bool
@@ -524,12 +641,23 @@ struct Banner: View {
     VStack(spacing: 1) {
       Text(side.score.map(String.init) ?? "–")
         .font(.system(size: large ? 46 : 30, weight: .bold, design: .rounded))
-      Text("SOG " + (side.sog.map(String.init) ?? "–"))
-        .font(.system(size: large ? 13 : 10, weight: .medium)).opacity(0.78)
+      if !large || state.game.awayTeam.sog == nil || state.game.homeTeam.sog == nil {
+        Text("SOG " + (side.sog.map(String.init) ?? "–"))
+          .font(.system(size: 10, weight: .medium)).opacity(0.78)
+      }
     }.frame(width: large ? 60 : 43).minimumScaleFactor(0.7)
   }
 
   var body: some View {
+    VStack(spacing: large ? 8 : 0) {
+      scoreboard
+      WinChanceChart(game: state.game, stale: stale)
+        .padding(.horizontal, large ? 28 : 16)
+        .padding(.bottom, large ? 0 : 10)
+    }
+  }
+
+  @ViewBuilder private var scoreboard: some View {
     let g = state.game
     let playing = g.live || g.done
     HStack(spacing: 0) {
@@ -551,7 +679,7 @@ struct Banner: View {
       team(g.homeTeam)
     }
     .foregroundStyle(.white).lineLimit(1).monospacedDigit()
-    .padding(.horizontal, 10).padding(.vertical, large ? 22 : 8)
+    .padding(.horizontal, 10).padding(.vertical, large ? 0 : 8)
   }
 }
 

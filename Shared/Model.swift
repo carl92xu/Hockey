@@ -99,6 +99,35 @@ struct IceSituation: Codable, Hashable {
   }
 }
 
+struct GameStats: Codable, Hashable {
+  var hits, blocks, faceoffs: Int?
+}
+
+private struct GameRail: Decodable {
+  struct Stat: Decodable {
+    let category: String
+    let awayValue, homeValue: Double?
+    enum CodingKeys: CodingKey { case category, awayValue, homeValue }
+    init(from decoder: Decoder) throws {
+      let values = try decoder.container(keyedBy: CodingKeys.self)
+      category = try values.decode(String.self, forKey: .category)
+      // Some unrelated categories contain fractions encoded as strings.
+      awayValue = try? values.decode(Double.self, forKey: .awayValue)
+      homeValue = try? values.decode(Double.self, forKey: .homeValue)
+    }
+  }
+  let teamGameStats: [Stat]
+  func stats(away: Bool) -> GameStats {
+    func value(_ category: String, scale: Double = 1) -> Int? {
+      guard let row = teamGameStats.first(where: { $0.category == category }),
+            let number = away ? row.awayValue : row.homeValue else { return nil }
+      return Int(exactly: (number * scale).rounded())
+    }
+    return GameStats(hits: value("hits"), blocks: value("blockedShots"),
+                     faceoffs: value("faceoffWinningPctg", scale: 100))
+  }
+}
+
 struct Game: Codable, Identifiable, Hashable {
   var id: Int
   var startTimeUTC: Date
@@ -111,6 +140,8 @@ struct Game: Codable, Identifiable, Hashable {
   var situation: IceSituation?
   var tvBroadcasts: [Station]?
   var fetched: Date?
+  var awayStats, homeStats: GameStats?
+  var espnAwayPercent: Int?
   var url: URL { URL(string: "https://www.nhl.com/gamecenter/\(id)")! }
   var live: Bool { ["LIVE", "CRIT"].contains(gameState) }
   var done: Bool { ["OFF", "FINAL", "OVER"].contains(gameState) }
@@ -214,12 +245,89 @@ private let archivedShots: [String: [Int]] = {
   else { return [:] }
   return (try? JSONDecoder().decode([String: [Int]].self, from: data)) ?? [:]
 }()
+private enum ESPN {
+  struct Board: Decodable {
+    struct Event: Decodable {
+      let id: String
+      let competitions: [Competition]
+    }
+    let events: [Event]
+  }
+
+  struct Competition: Decodable {
+    struct Club: Decodable {
+      struct Team: Decodable { let abbreviation: String }
+      let team: Team
+      let homeAway: String
+    }
+    let competitors: [Club]
+
+    func matches(_ game: Game) -> Bool {
+      let aliases = ["NJ":"NJD", "LA":"LAK", "SJ":"SJS", "TB":"TBL", "UTAH":"UTA"]
+      func code(_ side: String) -> String? {
+        guard let key = competitors.first(where: { $0.homeAway == side })?.team.abbreviation else { return nil }
+        return aliases[key] ?? key
+      }
+      return code("home") == game.homeTeam.abbrev && code("away") == game.awayTeam.abbrev
+    }
+  }
+
+  struct Summary: Decodable {
+    struct Point: Decodable {
+      let playId: String
+      let homeWinPercentage: Double
+    }
+    struct Play: Decodable {
+      struct Period: Decodable { let number: Int }
+      let id: String
+      let period: Period
+      let homeScore, awayScore: Int
+    }
+    let winprobability: [Point]?
+    let plays: [Play]?
+
+    func awayPercent(_ game: Game) -> Int? {
+      guard let point = winprobability?.last, (0...1).contains(point.homeWinPercentage),
+            let play = plays?.last(where: { $0.id == point.playId }),
+            play.period.number == game.periodDescriptor?.number,
+            play.homeScore == game.homeTeam.score, play.awayScore == game.awayTeam.score
+      else { return nil }
+      return 100 - Int((100 * point.homeWinPercentage).rounded())
+    }
+  }
+
+  static func load<T: Decodable>(_ path: String) async -> T? {
+    guard let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/" + path),
+          let (data, response) = try? await URLSession.shared.data(
+            for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)),
+          (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+    return try? JSONDecoder().decode(T.self, from: data)
+  }
+
+  static func chance(_ game: Game) async -> Int? {
+    guard game.live, game.id != Match.demoID,
+          let board: Board = await load("scoreboard?dates=" + fmt(game.startTimeUTC, "yyyyMMdd")),
+          let event = board.events.first(where: { $0.competitions.first?.matches(game) == true }),
+          let summary: Summary = await load("summary?event=" + event.id) else { return nil }
+    return summary.awayPercent(game)
+  }
+}
+
 actor Feed {
   static let shared = Feed()
   var pending: [Int: Task<Game?, Never>] = [:]
   func detail(_ id: Int) async -> Game? {
     if let task = pending[id] { return await task.value }
-    let task = Task<Game?, Never> { await get("gamecenter/\(id)/landing") }
+    let task = Task<Game?, Never> {
+      async let rail: GameRail? = get("gamecenter/\(id)/right-rail")
+      guard var game: Game = await get("gamecenter/\(id)/landing") else { return nil }
+      game.espnAwayPercent = await ESPN.chance(game)
+      if let stats = await rail {
+        game.awayStats = stats.stats(away: true)
+        game.homeStats = stats.stats(away: false)
+      }
+      return game
+    }
     pending[id] = task
     var g = await task.value
     pending[id] = nil
@@ -277,6 +385,8 @@ actor Feed {
         }
         if let prior = s.games[g.id] {
           if prior.done && g.done {
+            g.awayStats = prior.awayStats
+            g.homeStats = prior.homeStats
             g.homeTeam.sog = prior.homeTeam.sog ?? g.homeTeam.sog
             g.awayTeam.sog = prior.awayTeam.sog ?? g.awayTeam.sog
           }

@@ -125,7 +125,9 @@ enum HockeyPage: Hashable {
                     homeTeam: Side(abbrev: teams[1], score: 4, sog: 26),
                     awayTeam: Side(abbrev: teams[0], score: 5, sog: 31),
                     gameState: "LIVE", periodDescriptor: Period(number: 3, periodType: "REG"),
-                    clock: Clock(timeRemaining: "11:59", inIntermission: false))
+                    clock: Clock(timeRemaining: "11:59", inIntermission: false),
+                    awayStats: GameStats(hits: 18, blocks: 12, faceoffs: 54),
+                    homeStats: GameStats(hits: 23, blocks: 9, faceoffs: 46))
     let state = Match.ContentState(game: game, code: teams[0], primary: true)
     do {
       let demo = try Activity.request(attributes: Match(id: Match.demoID),
