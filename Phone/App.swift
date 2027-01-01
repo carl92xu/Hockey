@@ -275,16 +275,43 @@ enum HockeyPage: Hashable {
 struct ScoreLayout {
   let available: CGFloat
   let imbalance: CGFloat
-  var balance: CGFloat { available - abs(imbalance) >= 616 ? imbalance : 0 }
+  let seam: CGRect?
+
+  init(_ geo: GeometryProxy) {
+    let size = geo.size
+    available = size.width
+    if #available(iOS 27.1, *), size.width >= 616,
+       let region = geo.reservedRegions(kind: .division).first(where: {
+         $0.isActive && $0.frame.height > $0.frame.width &&
+           $0.frame.minX > 0 && $0.frame.maxX < size.width
+       }) {
+      seam = region.frame
+      imbalance = 2 * region.frame.midX - size.width
+    } else {
+      seam = nil
+      imbalance = geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading
+    }
+  }
+
+  var balance: CGFloat { seam != nil || available - abs(imbalance) >= 616 ? imbalance : 0 }
   var width: CGFloat { available - abs(balance) }
-  var split: Bool { width >= 616 }
-  var gutter: CGFloat { split ? (width < 680 ? 12 : 20) : 0 }
+  var split: Bool { seam != nil || width >= 616 }
+  var gutter: CGFloat {
+    guard split else { return 0 }
+    let standard: CGFloat = width < 680 ? 12 : 20
+    // Keep the system fold center, adding just 4 points per side.
+    return standard + 2 * foldInset
+  }
   var margin: CGFloat { width < 680 ? 10 : 16 }
-  var card: CGFloat { max(1, min(600, (width - 2 * margin - gutter) / (split ? 2 : 1))) }
+  // Borrow the fold clearance from the outer edges to keep card sizing stable.
+  var foldInset: CGFloat { seam == nil ? 0 : 4 }
+  var columnMargin: CGFloat { margin - foldInset }
+  var card: CGFloat { max(1, min(600, (width - 2 * columnMargin - gutter) / (split ? 2 : 1))) }
   var content: CGFloat { split ? card * 2 + gutter : card }
 }
 
 struct Root: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @EnvironmentObject var m: Store
   @Environment(\.scenePhase) var phase
   var body: some View {
@@ -400,15 +427,22 @@ struct Root: View {
         .background(Color(uiColor: .systemGroupedBackground)).navigationBarTitleDisplayMode(.inline)
         .toolbar {
           if path.wrappedValue.count > 1 {
-            Button {
-              path.wrappedValue = []
-              m.tab = 0
-              m.homePath = []
-            } label: {
-              Label("Home", systemImage: "house").labelStyle(.titleAndIcon)
+            ToolbarItem(placement: .topBarTrailing) {
+              Button {
+                path.wrappedValue = []
+                m.tab = 0
+                m.homePath = []
+              } label: {
+                Label("Home", systemImage: "house").labelStyle(.titleAndIcon)
+              }
             }
           }
-          if case .team = page { Refresh() }
+          if case .team = page {
+            if #available(iOS 26.0, *), path.wrappedValue.count > 1 {
+              ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+            ToolbarItem(placement: .topBarTrailing) { Refresh() }
+          }
         }
       }
     }
@@ -489,12 +523,12 @@ struct Root: View {
 
   private func section(_ tab: Int) -> some View {
     GeometryReader { geo in
-      let layout = ScoreLayout(available: geo.size.width,
-                               imbalance: geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading)
+      let layout = ScoreLayout(geo)
       section(tab, layout)
         .frame(width: layout.width)
         .padding(.leading, max(0, layout.balance))
         .padding(.trailing, max(0, -layout.balance))
+        .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: layout.foldInset)
         .toolbar {
           if tab == 0 {
             if layout.split {
@@ -561,6 +595,8 @@ struct Root: View {
           }
           Text("Updated " + (m.s.updated.map { fmt($0, "MMM d, h:mm a 'ET'") } ?? "never"))
             .font(.caption).foregroundStyle(.secondary).padding(.bottom, 12)
+            .frame(width: layout.card)
+            .frame(maxWidth: .infinity, alignment: layout.split && !m.combined ? .leading : .center)
         }.padding(.top, m.combined ? 0 : 12).frame(width: layout.content).frame(maxWidth: .infinity)
       } else if tab == 1 {
         Standings(layout: layout, league: m.league).id(m.league).padding(.top, 12)

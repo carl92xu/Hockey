@@ -6,6 +6,8 @@ struct Standings: View {
   let league: Bool
   @EnvironmentObject var m: Store
   @Environment(\.colorScheme) var mode
+  var book: Bool { league && layout.seam != nil }
+  var leagueGap: CGFloat { book ? layout.gutter : 0 }
   var extra: Bool { league && width >= 680 }
   var w: CGFloat {
     league ? max(1, min(extra ? 820 : 600, width - 2 * layout.margin)) : layout.card
@@ -16,6 +18,13 @@ struct Standings: View {
         block("League", m.s.teams.sorted { $0.leagueSequence < $1.leagueSequence }).background(
           .background, in: RoundedRectangle(cornerRadius: 16)
         ).clipShape(RoundedRectangle(cornerRadius: 16))
+        .mask {
+          HStack(spacing: 0) {
+            Rectangle()
+            Spacer(minLength: 0).frame(width: leagueGap)
+            Rectangle()
+          }
+        }
       } else {
         let columns =
           layout.split ? AnyLayout(HStackLayout(alignment: .top, spacing: layout.gutter)) : AnyLayout(VStackLayout(spacing: 12))
@@ -24,7 +33,7 @@ struct Standings: View {
           conference("Western", "Central", "Pacific")
         }
       }
-    }.padding(.horizontal, layout.margin).frame(maxWidth: .infinity)
+    }.padding(.horizontal, league ? layout.margin : layout.columnMargin).frame(maxWidth: .infinity)
   }
   func conference(_ title: String, _ a: String, _ b: String) -> some View {
     VStack(spacing: 0) {
@@ -75,6 +84,9 @@ struct Standings: View {
   }
   func row(_ name: String, _ t: Team?) -> some View {
     let unit = w / (extra ? 128 : 100)
+    let page = max(1, (w - layout.gutter) / 2)
+    // Five standard columns plus two wider columns for Streak and Last 10.
+    let statUnit = book ? page / (extra ? 72 : 44) : unit
     let labels = ["GP", "W", "L", "OT", "PTS", "Streak", "Last 10"]
     let values =
       t.map {
@@ -94,15 +106,18 @@ struct Standings: View {
               }
             }.frame(width: unit * 7)
             Logo(code: t.id, size: unit * 7)
-            Name(t: t, wide: w >= 420).frame(maxWidth: .infinity, alignment: .leading).clipped()
+            Name(t: t, wide: w >= 420)
+              .font(.footnote)
+              .frame(maxWidth: .infinity, alignment: .leading).clipped()
           }
         } else {
           Text(name).bold().frame(maxWidth: .infinity, alignment: .leading)
         }
-      }.frame(width: unit * 51).clipped()
+      }.frame(width: book ? page : unit * 51).clipped()
+      Spacer(minLength: 0).frame(width: leagueGap)
       ForEach(0..<(extra ? 7 : 5), id: \.self) { i in
         Text(values[i]).fontWeight(i == 4 ? .bold : .regular).lineLimit(1).minimumScaleFactor(0.6)
-          .frame(width: unit * (i >= 5 ? 14 : 8.8))
+          .frame(width: statUnit * (i >= 5 ? 14 : 8.8))
       }
     }.font(.system(size: min(15, unit * 3.7))).foregroundStyle(
       t == nil ? Color.secondary : Color.primary
