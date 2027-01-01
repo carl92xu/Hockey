@@ -336,6 +336,7 @@ struct Root: View {
 
   private struct SideSelection<Content: View>: View {
     let selection: Int
+    var vertical = false
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
@@ -357,11 +358,8 @@ struct Root: View {
     }
 
     var body: some View {
-      if #available(iOS 27.1, *) {
-        options(vertical: true)
-          .glassEffect(.regular.interactive(), in: Capsule())
-      } else if #available(iOS 26.0, *) {
-        options(vertical: false)
+      if #available(iOS 26.0, *) {
+        options(vertical: vertical)
           .glassEffect(.regular.interactive(), in: Capsule())
       } else {
         options(vertical: false).background(.thinMaterial, in: Capsule())
@@ -373,14 +371,14 @@ struct Root: View {
 
   private func standingsButton(_ league: Bool, _ title: String, _ symbol: String) -> some View {
     let selected = m.league == league
-    return Button { m.league = league } label: {
-      Image(systemName: selected ? symbol + ".fill" : symbol)
-        .resizable().scaledToFit()
-        .frame(width: switchGlyph, height: switchGlyph)
-        .accessibilityLabel(title)
-        .foregroundStyle(selected ? Color.accentColor : Color.primary)
-        .frame(width: 44, height: 44).contentShape(Rectangle())
+    return Toggle(isOn: Binding(
+      get: { m.league == league },
+      set: { if $0 { m.league = league } }
+    )) {
+      Label(title, systemImage: selected ? symbol + ".fill" : symbol)
     }
+    .toggleStyle(.button)
+    .labelStyle(.iconOnly)
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
@@ -467,11 +465,18 @@ struct Root: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
+  private var standingsSwitcher: some ToolbarContent {
+    ToolbarItemGroup(placement: .topBarTrailing) {
+      standingsButton(false, "Division", "square.grid.2x2")
+      standingsButton(true, "League", "trophy")
+    }
+  }
+
   @ToolbarContentBuilder
-  private func sideSwitcher<Content: View>(selection: Int, @ViewBuilder content: @escaping () -> Content) -> some ToolbarContent {
-    if #available(iOS 27.1, *) {
+  private func sideSwitcher<Content: View>(selection: Int, split: Bool, @ViewBuilder content: @escaping () -> Content) -> some ToolbarContent {
+    if #available(iOS 27.1, *), !split {
       ToolbarItem(placement: .topBarTrailing) {
-        SideSelection(selection: selection, content: content)
+        SideSelection(selection: selection, vertical: true, content: content)
       }.sharedBackgroundVisibility(.hidden).axisBehavior(.verticalPreferred)
     } else if #available(iOS 26.0, *) {
       ToolbarItem(placement: .topBarTrailing) {
@@ -502,7 +507,7 @@ struct Root: View {
                 }
               }
             } else {
-              sideSwitcher(selection: m.combined ? 0 : m.slot + 1) {
+              sideSwitcher(selection: m.combined ? 0 : m.slot + 1, split: layout.split) {
                 Button { m.combined = true } label: {
                   Image(systemName: "calendar")
                     .resizable().scaledToFit().frame(width: switchGlyph, height: switchGlyph)
@@ -514,17 +519,19 @@ struct Root: View {
                 teamButton(0)
                 teamButton(1)
               }
-              if #available(iOS 26.0, *) {
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-              }
+            }
+            if #available(iOS 26.0, *) {
+              ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             ToolbarItem(placement: .topBarTrailing) {
               Refresh().labelStyle(.iconOnly)
             }
           } else if tab == 1 {
-            sideSwitcher(selection: m.league ? 1 : 0) {
-              standingsButton(false, "Division", "square.grid.2x2")
-              standingsButton(true, "League", "trophy")
+            if #available(iOS 27.1, *) {
+              let vertical = !layout.split || geo.size.width > geo.size.height
+              standingsSwitcher.axisBehavior(vertical ? .verticalPreferred : .horizontalOnly)
+            } else {
+              standingsSwitcher
             }
           }
         }
