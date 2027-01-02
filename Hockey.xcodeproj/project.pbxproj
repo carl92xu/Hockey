@@ -20,7 +20,11 @@
 		622100C3B32D27E8FCC1705B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 05A72BE808A05487A60DB97F /* Assets.xcassets */; };
 		6F73F08BDA505958BC17284B /* Strip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67DB456F8977D59A221CEF5A /* Strip.swift */; };
 		7ADA86576FD3FF3E9E6AD182 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 05A72BE808A05487A60DB97F /* Assets.xcassets */; };
+		82AA8A576BBC66E0B29EAACD /* ../WinProbability/Sources/NHLProbability/Probability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 836D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Probability.swift */; };
+		897E9F255CA60F57279425D3 /* ../WinProbability/Sources/NHLProbability/Probability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 836D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Probability.swift */; };
 		898A39B9427742F4A33C93E6 /* Colors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E288089CA7F199EFC5B3229 /* Colors.swift */; };
+		92AA8A576BBC66E0B29EAACD /* ../WinProbability/Sources/NHLProbability/Markets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 936D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Markets.swift */; };
+		997E9F255CA60F57279425D3 /* ../WinProbability/Sources/NHLProbability/Markets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 936D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Markets.swift */; };
 		B5384F3D713B745FE30EFD42 /* seed.json in Resources */ = {isa = PBXBuildFile; fileRef = 3F0BDEA889598CB80AC74F23 /* seed.json */; };
 		B9881FB767F31CB4BD84CAC4 /* Shots.json in Resources */ = {isa = PBXBuildFile; fileRef = B1A1682C859D80E30CE19024 /* Shots.json */; };
 		D425000A4B6BF3F1396A1281 /* Shots.json in Resources */ = {isa = PBXBuildFile; fileRef = B1A1682C859D80E30CE19024 /* Shots.json */; };
@@ -64,14 +68,16 @@
 		436D6FBC804B94ED5FC76808 /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
 		5C95145A5C2DBAACF449168B /* Standings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Standings.swift; sourceTree = "<group>"; };
 		67DB456F8977D59A221CEF5A /* Strip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Strip.swift; sourceTree = "<group>"; };
+		836D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Probability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../WinProbability/Sources/NHLProbability/Probability.swift; sourceTree = "<group>"; };
 		8C560AA6F7299D60A6ACC160 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		8E288089CA7F199EFC5B3229 /* Colors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Colors.swift; sourceTree = "<group>"; };
+		936D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Markets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../WinProbability/Sources/NHLProbability/Markets.swift; sourceTree = "<group>"; };
 		A4C940551DEFC7FF78386490 /* Atlas.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Atlas.png; sourceTree = "<group>"; };
 		B01678CF3F97789ABD8A81FC /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		B1A1682C859D80E30CE19024 /* Shots.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Shots.json; sourceTree = "<group>"; };
 		B412C63F44E104D08BCF1233 /* Cards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Cards.swift; sourceTree = "<group>"; };
-		BB7CC07275465DCF621E4EB3 /* Scores.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = Scores.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		D4401A8EE3138E3AC7FE92B2 /* Games.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Games.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB7CC07275465DCF621E4EB3 /* Scores.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Scores.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D4401A8EE3138E3AC7FE92B2 /* Games.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Games.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -114,6 +120,8 @@
 				A4C940551DEFC7FF78386490 /* Atlas.png */,
 				8E288089CA7F199EFC5B3229 /* Colors.swift */,
 				436D6FBC804B94ED5FC76808 /* Model.swift */,
+				836D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Probability.swift */,
+				936D6FBC804B94ED5FC76808 /* ../WinProbability/Sources/NHLProbability/Markets.swift */,
 				3F0BDEA889598CB80AC74F23 /* seed.json */,
 				B1A1682C859D80E30CE19024 /* Shots.json */,
 				67DB456F8977D59A221CEF5A /* Strip.swift */,
@@ -179,9 +187,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1600;
-				TargetAttributes = {
-				};
+				LastUpgradeCheck = 2730;
 			};
 			buildConfigurationList = 9B943CCB3FF8019E985345BB /* Build configuration list for PBXProject "Hockey" */;
 			developmentRegion = en;
@@ -238,6 +244,8 @@
 				0D6A419A846C9C06AF001C6A /* Cards.swift in Sources */,
 				898A39B9427742F4A33C93E6 /* Colors.swift in Sources */,
 				097E9F255CA60F57279425D3 /* Model.swift in Sources */,
+				897E9F255CA60F57279425D3 /* ../WinProbability/Sources/NHLProbability/Probability.swift in Sources */,
+				997E9F255CA60F57279425D3 /* ../WinProbability/Sources/NHLProbability/Markets.swift in Sources */,
 				07D4DB74F81101B83D8F88A7 /* Standings.swift in Sources */,
 				19CC8D2FED6B6E32835012A6 /* Strip.swift in Sources */,
 			);
@@ -249,6 +257,8 @@
 			files = (
 				02871562B927C771D54391A1 /* Colors.swift in Sources */,
 				02AA8A576BBC66E0B29EAACD /* Model.swift in Sources */,
+				82AA8A576BBC66E0B29EAACD /* ../WinProbability/Sources/NHLProbability/Probability.swift in Sources */,
+				92AA8A576BBC66E0B29EAACD /* ../WinProbability/Sources/NHLProbability/Markets.swift in Sources */,
 				6F73F08BDA505958BC17284B /* Strip.swift in Sources */,
 				F3E1B2829E548008AF35F47D /* Widget.swift in Sources */,
 			);
@@ -320,6 +330,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -335,6 +346,7 @@
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
@@ -380,6 +392,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -402,6 +415,7 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;

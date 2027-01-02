@@ -105,6 +105,7 @@ private struct WidgetLogo: View {
   let code: String
   let height: CGFloat
   var trimPadding = false
+  var isStandBy = false
   @Environment(\.displayScale) private var scale
 
   var body: some View {
@@ -132,20 +133,22 @@ private struct WidgetLogo: View {
       // Normalize the transparent margins in the different club SVGs.
       let format = UIGraphicsImageRendererFormat()
       format.scale = 1
-      let canvas = CGSize(width: 96, height: 96)
+      // Find transparent margins on a small mask, even in StandBy.
+      let side = 96
+      let canvas = CGSize(width: CGFloat(side), height: CGFloat(side))
       let raster = UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
-        let ratio = min(96 / source.size.width, 96 / source.size.height)
+        let ratio = min(canvas.width / source.size.width, canvas.height / source.size.height)
         source.draw(in: CGRect(x: 0, y: 0, width: source.size.width * ratio, height: source.size.height * ratio))
       }
       if let image = raster.cgImage,
-         let mask = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8,
-                              bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+         let mask = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                              bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
          let bytes = mask.data?.assumingMemoryBound(to: UInt8.self) {
         mask.clear(CGRect(origin: .zero, size: canvas))
         mask.draw(image, in: CGRect(origin: .zero, size: canvas))
-        var left = 96, top = 96, right = -1, bottom = -1
-        for y in 0..<96 {
-          for x in 0..<96 where bytes[(y * 96 + x) * 4 + 3] > 8 {
+        var left = side, top = side, right = -1, bottom = -1
+        for y in 0..<side {
+          for x in 0..<side where bytes[(y * side + x) * 4 + 3] > 8 {
             left = min(left, x)
             right = max(right, x)
             top = min(top, y)
@@ -154,7 +157,17 @@ private struct WidgetLogo: View {
         }
         if right >= left, bottom >= top,
            let crop = image.cropping(to: CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)) {
-          return UIImage(cgImage: crop)
+          guard isStandBy else { return UIImage(cgImage: crop) }
+          // Render the original SVG directly into a bounded 3x image.
+          let factor = height / CGFloat(max(crop.width, crop.height))
+          let ratio = min(canvas.width / source.size.width, canvas.height / source.size.height)
+          let size = CGSize(width: CGFloat(crop.width) * factor, height: CGFloat(crop.height) * factor)
+          format.scale = 3
+          return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            source.draw(in: CGRect(x: -CGFloat(left) * factor, y: -CGFloat(top) * factor,
+                                   width: source.size.width * ratio * factor,
+                                   height: source.size.height * ratio * factor))
+          }
         }
       }
     }
@@ -319,7 +332,7 @@ struct Live: Widget {
           Text(fmt(g.startTimeUTC, "h:mm a")).font(.caption2.bold()).minimumScaleFactor(0.75)
         }
       } minimal: {
-        CompactScores(first: g.side(c), second: g.other(c))
+        CompactScores(first: g.side(c), second: g.other(c), minimal: true)
       }
       .widgetURL(URL(string: "twoclubs://" + c))
     }
@@ -336,7 +349,10 @@ private struct LivePresentation: View {
       StandByScoreboard(state: state, stale: stale)
         .background {
           teamGradient([state.game.awayTeam.abbrev, state.game.homeTeam.abbrev])
-            .ignoresSafeArea()
+            .clipShape(UnevenRoundedRectangle(
+              bottomLeadingRadius: 44, bottomTrailingRadius: 44, style: .continuous
+            ))
+            .ignoresSafeArea(edges: [.top, .horizontal])
         }
         .activityBackgroundTint(.black)
     } else {
@@ -347,7 +363,7 @@ private struct LivePresentation: View {
           Banner(state: state, stale: stale)
         }
       }
-      .background(scoreboardBackground(state.game))
+      .background(teamGradient([state.game.awayTeam.abbrev, state.game.homeTeam.abbrev]))
       .activityBackgroundTint(.clear)
     }
   }
@@ -357,14 +373,21 @@ private struct CompactScores: View {
   let first: Side
   let second: Side
 
+  var minimal = false
+
   var body: some View {
-    ViewThatFits {
-      pair(logo: 17, digits: 11)
-      pair(logo: 16, digits: 10)
-      pair(logo: 15, digits: 10)
-      pair(logo: 14, digits: 10)
-      pair(logo: 13, digits: 9)
+    if minimal {
+      // StandBy and the minimal island only need one pair of thumbnails.
       pair(logo: 12, digits: 9)
+    } else {
+      ViewThatFits {
+        pair(logo: 17, digits: 11)
+        pair(logo: 16, digits: 10)
+        pair(logo: 15, digits: 10)
+        pair(logo: 14, digits: 10)
+        pair(logo: 13, digits: 9)
+        pair(logo: 12, digits: 9)
+      }
     }
   }
 
@@ -496,77 +519,94 @@ private extension Game {
   }
 }
 
-private func scoreboardBackground(_ game: Game) -> some View {
-  LinearGradient(colors: [
-    ink(colors[game.awayTeam.abbrev] ?? "123973").opacity(0.50),
-    ink("10141D"),
-    ink(colors[game.homeTeam.abbrev] ?? "123973").opacity(0.50)
-  ], startPoint: .leading, endPoint: .trailing)
-  .background(Color.black)
-  .overlay(LinearGradient(colors: [.white.opacity(0.06), .clear, .black.opacity(0.20)],
-                          startPoint: .top, endPoint: .bottom))
-}
-
 private struct WinChanceChart: View {
   let game: Game
   let stale: Bool
 
-  // Equal-strength Poisson scoring, three goals per team per 60 minutes.
-  // Split ties evenly at the end of regulation.
-  private var awayChance: Int? {
-    guard game.live, !stale else { return nil }
-    if let chance = game.espnAwayPercent { return chance }
-    guard let a = game.awayTeam.score, let h = game.homeTeam.score,
-          let period = game.periodDescriptor?.number, (1...3).contains(period),
-          let clock = game.clock else { return nil }
-    var seconds = (3 - period) * 1200
-    if clock.inIntermission != true {
-      let parts = (clock.timeRemaining ?? "").split(separator: ":")
-      guard parts.count == 2, let m = Int(parts[0]), let s = Int(parts[1]),
-            (0...20).contains(m), (0...59).contains(s) else { return nil }
-      seconds += m * 60 + s
+  let large: Bool
+
+  private func series(_ away: Int) -> [Int] {
+    if game.id == Match.demoID {
+      return [48,48,49,65,65,64,48,49,49,32,31,48,49,67,68,49,50,71,73,51,50,51,77,78,79,away]
     }
-    let mean = Double(seconds) / 1200
-    var probabilities = [exp(-mean)]
-    for k in 1...24 {
-      probabilities.append(probabilities[k - 1] * mean / Double(k))
-    }
-    var win = 0.0
-    for (i, p) in probabilities.enumerated() {
-      for (j, q) in probabilities.enumerated() {
-        if a + i > h + j { win += p * q }
-        else if a + i == h + j { win += p * q / 2 }
+    return (game.awayTrend ?? []).map { Int($0) } + [away]
+  }
+
+  private func trace(_ values: [Int], home: Bool, color: Color) -> some View {
+    GeometryReader { geo in
+      let w = max(0, geo.size.width - 6)
+      let h = max(0, geo.size.height - 10)
+      let points = values.enumerated().map { i, value in
+        CGPoint(x: values.count == 1 ? w : w * CGFloat(i) / CGFloat(values.count - 1),
+                y: 5 + h * CGFloat(home ? value : 100 - value) / 100)
+      }
+      Path { path in
+        guard let first = points.first else { return }
+        path.move(to: first)
+        var y = first.y
+        for point in points.dropFirst() {
+          path.addLine(to: CGPoint(x: point.x, y: y))
+          path.addLine(to: point)
+          y = point.y
+        }
+      }
+      .stroke(color, style: StrokeStyle(lineWidth: large ? 1.8 : 1.5, lineJoin: .round))
+      if let last = points.last {
+        Circle().fill(color).frame(width: 5, height: 5)
+          .background(Circle().fill(color.opacity(0.3)).padding(-3))
+          .position(last)
       }
     }
-    return min(99, max(1, Int((100 * win).rounded())))
+  }
+
+  private func label(_ code: String, _ percent: Int, _ color: Color) -> some View {
+    HStack(spacing: 3) {
+      Text(code).font(.system(size: large ? 11 : 10, weight: .semibold))
+      Spacer(minLength: 0)
+      Text("\(percent)%").font(.system(size: large ? 15 : 12, weight: .bold, design: .rounded))
+    }.foregroundStyle(color)
   }
 
   var body: some View {
-    if let away = awayChance {
-      let source = game.espnAwayPercent == nil ? "NY Leafs" : "ESPN"
-      VStack(spacing: 4) {
-        HStack {
-          Text("\(away)%")
-          Spacer(minLength: 4)
-          Text("Win chance · \(source)")
-            .font(.system(size: 11, weight: .semibold)).opacity(0.9)
-            .minimumScaleFactor(0.7)
-          Spacer(minLength: 4)
-          Text("\(100 - away)%")
+    if game.live, !stale, let away = game.polymarketAwayPercent ?? game.localAwayPercent ?? game.awayPercent() {
+      let source = game.polymarketAwayPercent == nil ? "NY Leafs" : "Polymarket"
+      let values = series(away)
+      let awayCode = game.awayTeam.abbrev
+      let homeCode = game.homeTeam.abbrev
+      // Keep club tints stable when home and away swap.
+      let red = ink("FFB3BD")
+      let blue = ink("9EDFFF")
+      let gold = ink("FFD47A")
+      let awayTint = awayCode == "NYR" ? red : awayCode == "TOR" || homeCode == "NYR" ? blue : gold
+      let homeTint = homeCode == "NYR" ? red : awayCode == "TOR" ? gold : blue
+      VStack(spacing: 2) {
+        if large {
+          Text("Win Chance · \(source)")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.9))
         }
-        .font(.system(size: 14, weight: .bold, design: .rounded))
-        .monospacedDigit().lineLimit(1)
-        GeometryReader { geo in
-          let gap: CGFloat = (1...99).contains(away) ? 2 : 0
-          let width = max(0, geo.size.width - gap)
-          let left = width * CGFloat(away) / 100
-          HStack(spacing: gap) {
-            Capsule().fill(.white).frame(width: left)
-            Capsule().fill(.white.opacity(0.5)).frame(width: width - left)
+        HStack(spacing: 6) {
+          ZStack {
+            Rectangle().fill(.white.opacity(0.16)).frame(height: 0.5)
+            trace(values, home: false, color: awayTint)
+            trace(values, home: true, color: homeTint)
           }
-        }.frame(height: 5)
+          VStack(spacing: 0) {
+            if away >= 50 {
+              label(game.awayTeam.abbrev, away, awayTint)
+              label(game.homeTeam.abbrev, 100 - away, homeTint)
+            } else {
+              label(game.homeTeam.abbrev, 100 - away, homeTint)
+              label(game.awayTeam.abbrev, away, awayTint)
+            }
+          }
+          .frame(width: large ? 77 : 64)
+          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(minHeight: large ? 70 : 32, idealHeight: large ? 80 : 32, maxHeight: large ? 96 : 32)
       }
-      .foregroundStyle(.white)
+      .padding(.horizontal, 8).padding(.vertical, 3)
+      .shadow(color: .black.opacity(0.45), radius: 1, y: 0.5)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel("Win chance, \(source), \(game.awayTeam.abbrev) \(away) percent, \(game.homeTeam.abbrev) \(100 - away) percent")
     }
@@ -595,16 +635,16 @@ private struct StandByScoreboard: View {
   private func comparisons(rows: Int) -> some View {
     let a = game.awayStats
     let h = game.homeStats
-    return VStack(spacing: 4) {
+    return VStack(spacing: 1) {
       stat("SHOTS ON GOAL", game.awayTeam.sog, game.homeTeam.sog)
       if rows >= 2 { stat("HITS", a?.hits, h?.hits) }
       if rows >= 3 { stat("BLOCKED SHOTS", a?.blocks, h?.blocks) }
       if rows >= 4 { stat("FACEOFF WIN %", a?.faceoffs, h?.faceoffs, suffix: "%") }
-    }.padding(.horizontal, 28)
+    }.padding(.horizontal, 40)
   }
 
   var body: some View {
-    VStack(spacing: 10) {
+    VStack(spacing: 5) {
       Banner(state: state, stale: stale, large: true)
       if game.live || game.done {
         ViewThatFits(in: .vertical) {
@@ -620,7 +660,7 @@ private struct StandByScoreboard: View {
     }
     .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.white)
     .monospacedDigit()
-    .padding(.vertical, 14)
+    .padding(.vertical, 5)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
@@ -632,7 +672,7 @@ struct Banner: View {
 
   private func team(_ side: Side) -> some View {
     VStack(spacing: 2) {
-      WidgetLogo(code: side.abbrev, height: large ? 52 : 32, trimPadding: large)
+      WidgetLogo(code: side.abbrev, height: large ? 52 : 32, trimPadding: large, isStandBy: large)
       Text(side.abbrev).font(.system(size: large ? 15 : 11, weight: .bold)).tracking(0.5)
     }.frame(width: large ? 64 : 52)
   }
@@ -649,9 +689,9 @@ struct Banner: View {
   }
 
   var body: some View {
-    VStack(spacing: large ? 8 : 0) {
+    VStack(spacing: large ? 4 : 0) {
       scoreboard
-      WinChanceChart(game: state.game, stale: stale)
+      WinChanceChart(game: state.game, stale: stale, large: large)
         .padding(.horizontal, large ? 28 : 16)
         .padding(.bottom, large ? 0 : 10)
     }

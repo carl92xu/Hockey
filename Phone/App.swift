@@ -312,6 +312,58 @@ struct ScoreLayout {
   var content: CGFloat { split ? card * 2 + gutter : card }
 }
 
+private struct WinSettings: View {
+  @EnvironmentObject var m: Store
+  @AppStorage(WinSource.key, store: prefs) private var source = WinSource.polymarket
+  private final class KeyForm: ObservableObject {
+    @Published var key = ""
+    @Published var saved = OddsKey.read() != nil
+    @Published var failed = false
+  }
+  @StateObject private var form = KeyForm()
+
+  var body: some View {
+    Text("Win Chance").font(.headline)
+    Picker("Live source", selection: $source) {
+      Text("Polymarket").tag(WinSource.polymarket)
+      Text("NY Leafs (Local)").tag(WinSource.local)
+    }
+    .pickerStyle(.segmented)
+    .onChange(of: source) { _, _ in
+      if !m.live.isEmpty { Task { await m.load([], false, m.live) } }
+    }
+    Text(source == .polymarket
+         ? "Uses live market prices when available. NY Leafs takes over if prices are stale or unreliable. The demo always uses NY Leafs."
+         : "NY Leafs calculates live chances from NHL game data.")
+      .font(.footnote).foregroundStyle(.secondary)
+    DisclosureGroup("Pregame odds") {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("NHL partner odds are used when available. Add a key for The Odds API to cross-check once per game within 30 minutes of puck drop. Applies to both live sources.")
+          .font(.footnote).foregroundStyle(.secondary)
+        SecureField(form.saved ? "Replace saved API key" : "Optional API key", text: $form.key)
+          .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+        HStack {
+          Button("Save Key") { update(form.key.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .disabled(form.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          if form.saved {
+            Spacer()
+            Button("Remove Key", role: .destructive) { update("") }
+          }
+        }
+        if form.failed { Text("Couldn’t update Keychain.").font(.footnote).foregroundStyle(.red) }
+      }.padding(.top, 8)
+    }
+  }
+  private func update(_ value: String) {
+    form.failed = !OddsKey.save(value)
+    if !form.failed {
+      form.saved = !value.isEmpty
+      form.key = ""
+      Task { await m.load(m.teams) }
+    }
+  }
+}
+
 struct Root: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @EnvironmentObject var m: Store
@@ -353,6 +405,17 @@ struct Root: View {
           m.s.list($0).contains { !$0.live && $0.startTimeUTC <= Date() }
         }
         if !started.isEmpty { await m.load(started, m.path.isEmpty) }
+      }
+    }
+    .task(id: "\(phase)-pregame-\(m.teams)") {
+      guard phase == .active else { return }
+      while !Task.isCancelled {
+        let due = m.teams.filter { club in
+          m.s.list(club).contains { !$0.live && $0.marketHomeAnchor == nil &&
+            (0...1800).contains($0.startTimeUTC.timeIntervalSinceNow) }
+        }
+        if !due.isEmpty { await m.load(due) }
+        do { try await Task.sleep(for: .seconds(60)) } catch { return }
       }
     }
     .task(id: phase == .active ? m.live : []) {
@@ -626,6 +689,8 @@ struct Root: View {
           }
           Text("Changes save automatically and update Home and your widget. Choosing the other team swaps their positions.")
             .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Divider()
+          WinSettings()
           Divider()
           Text("Live Activities").font(.headline)
           VStack(spacing: 10) {

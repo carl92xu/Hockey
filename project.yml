@@ -11,7 +11,7 @@ targets:
   Games:
     type: application
     platform: iOS
-    sources: [Phone, Shared]
+    sources: [Phone, Shared, WinProbability/Sources/NHLProbability]
     dependencies:
       - target: Scores
     settings:
@@ -37,7 +37,7 @@ targets:
   Scores:
     type: app-extension
     platform: iOS
-    sources: [Extension, Shared]
+    sources: [Extension, Shared, WinProbability/Sources/NHLProbability]
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.carlxu.twoclubs.scores
       SKIP_INSTALL: YES

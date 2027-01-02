@@ -1,6 +1,41 @@
 import ActivityKit
+import Security
 import SwiftUI
 import WidgetKit
+
+enum WinSource: String {
+  case polymarket, local
+  static let key = "liveWinSource"
+  static var current: Self { Self(rawValue: prefs.string(forKey: key) ?? "") ?? .polymarket }
+}
+
+enum OddsKey {
+  private static var query: [String: Any] {
+    [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "NYLeafs.Odds",
+     kSecAttrAccount as String: "pregame"]
+  }
+  static func read() -> String? {
+    var q = query
+    q[kSecReturnData as String] = true
+    var value: CFTypeRef?
+    guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess,
+          let data = value as? Data else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+  static func save(_ key: String) -> Bool {
+    if key.isEmpty {
+      let status = SecItemDelete(query as CFDictionary)
+      return status == errSecSuccess || status == errSecItemNotFound
+    }
+    let fields: [String: Any] = [kSecValueData as String: Data(key.utf8),
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+    let status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+    if status == errSecItemNotFound {
+      return SecItemAdd(query.merging(fields) { _, new in new } as CFDictionary, nil) == errSecSuccess
+    }
+    return status == errSecSuccess
+  }
+}
 
 let group = Bundle.main.object(forInfoDictionaryKey: "GroupID") as! String
 let prefs = UserDefaults(suiteName: group)!
@@ -141,7 +176,35 @@ struct Game: Codable, Identifiable, Hashable {
   var tvBroadcasts: [Station]?
   var fetched: Date?
   var awayStats, homeStats: GameStats?
-  var espnAwayPercent: Int?
+  var marketHomeAnchor: Double?
+  var localAwayPercent: Int?
+  var polymarketAwayPercent: Int?
+  var awayTrend: [UInt8]?
+  var gameType: Int?
+
+  // Also covers demo games and a temporarily unavailable play feed.
+  func awayPercent(feed: PlayFeed? = nil) -> Int? {
+    guard live, let h = homeTeam.score, let a = awayTeam.score,
+          let period = periodDescriptor?.number else { return nil }
+    let anchor = marketHomeAnchor
+    var state: GameState
+    if let current = feed?.state(homeAnchor: anchor), current.homeScore == h,
+       current.awayScore == a, current.period == period {
+      state = current
+    } else {
+      let parts = clock?.timeRemaining?.split(separator: ":").compactMap { Int($0) } ?? []
+      let paused = clock?.inIntermission == true
+      guard paused || parts.count == 2 || periodDescriptor?.periodType == "SO" else { return nil }
+      let seconds = paused || parts.count != 2 ? 0 : parts[0] * 60 + parts[1]
+      let home = situation?.indicators(away: false) ?? []
+      let away = situation?.indicators(away: true) ?? []
+      state = GameState(homeScore: h, awayScore: a, period: period, secondsRemaining: seconds,
+                        manpower: (home.contains("PP") ? 1 : 0) - (away.contains("PP") ? 1 : 0),
+                        homePulled: home.contains("EN"), awayPulled: away.contains("EN"),
+                        anchor: anchor, playoffs: gameType == 3 || (period >= 5 && self.period == "OT"))
+    }
+    return 100 - Int((liveWinProbability(state) * 100).rounded())
+  }
   var url: URL { URL(string: "https://www.nhl.com/gamecenter/\(id)")! }
   var live: Bool { ["LIVE", "CRIT"].contains(gameState) }
   var done: Bool { ["OFF", "FINAL", "OVER"].contains(gameState) }
@@ -245,83 +308,38 @@ private let archivedShots: [String: [Int]] = {
   else { return [:] }
   return (try? JSONDecoder().decode([String: [Int]].self, from: data)) ?? [:]
 }()
-private enum ESPN {
-  struct Board: Decodable {
-    struct Event: Decodable {
-      let id: String
-      let competitions: [Competition]
-    }
-    let events: [Event]
-  }
-
-  struct Competition: Decodable {
-    struct Club: Decodable {
-      struct Team: Decodable { let abbreviation: String }
-      let team: Team
-      let homeAway: String
-    }
-    let competitors: [Club]
-
-    func matches(_ game: Game) -> Bool {
-      let aliases = ["NJ":"NJD", "LA":"LAK", "SJ":"SJS", "TB":"TBL", "UTAH":"UTA"]
-      func code(_ side: String) -> String? {
-        guard let key = competitors.first(where: { $0.homeAway == side })?.team.abbreviation else { return nil }
-        return aliases[key] ?? key
-      }
-      return code("home") == game.homeTeam.abbrev && code("away") == game.awayTeam.abbrev
-    }
-  }
-
-  struct Summary: Decodable {
-    struct Point: Decodable {
-      let playId: String
-      let homeWinPercentage: Double
-    }
-    struct Play: Decodable {
-      struct Period: Decodable { let number: Int }
-      let id: String
-      let period: Period
-      let homeScore, awayScore: Int
-    }
-    let winprobability: [Point]?
-    let plays: [Play]?
-
-    func awayPercent(_ game: Game) -> Int? {
-      guard let point = winprobability?.last, (0...1).contains(point.homeWinPercentage),
-            let play = plays?.last(where: { $0.id == point.playId }),
-            play.period.number == game.periodDescriptor?.number,
-            play.homeScore == game.homeTeam.score, play.awayScore == game.awayTeam.score
-      else { return nil }
-      return 100 - Int((100 * point.homeWinPercentage).rounded())
-    }
-  }
-
-  static func load<T: Decodable>(_ path: String) async -> T? {
-    guard let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/" + path),
-          let (data, response) = try? await URLSession.shared.data(
-            for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)),
-          (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-    return try? JSONDecoder().decode(T.self, from: data)
-  }
-
-  static func chance(_ game: Game) async -> Int? {
-    guard game.live, game.id != Match.demoID,
-          let board: Board = await load("scoreboard?dates=" + fmt(game.startTimeUTC, "yyyyMMdd")),
-          let event = board.events.first(where: { $0.competitions.first?.matches(game) == true }),
-          let summary: Summary = await load("summary?event=" + event.id) else { return nil }
-    return summary.awayPercent(game)
-  }
-}
-
 actor Feed {
   static let shared = Feed()
   var pending: [Int: Task<Game?, Never>] = [:]
-  func detail(_ id: Int) async -> Game? {
+  private var markets = Pregame()
+  private var configuredKey: String?
+
+  func detail(_ id: Int, snapshot: Snapshot) async -> Game? {
     if let task = pending[id] { return await task.value }
     let task = Task<Game?, Never> {
       async let rail: GameRail? = get("gamecenter/\(id)/right-rail")
       guard var game: Game = await get("gamecenter/\(id)/landing") else { return nil }
-      game.espnAwayPercent = await ESPN.chance(game)
+      if game.live {
+        game.marketHomeAnchor = snapshot.games[id]?.marketHomeAnchor
+        async let plays: PlayFeed? = get("gamecenter/\(id)/play-by-play")
+        let away = game.awayTeam.abbrev
+        let home = game.homeTeam.abbrev
+        if WinSource.current == .polymarket, let a = snapshot.team(away), let h = snapshot.team(home) {
+          let slug = "nhl-\(away.lowercased())-\(home.lowercased())-" + fmt(game.startTimeUTC, "yyyy-MM-dd")
+          if let quote = await Polymarket.shared.live(slug: slug, away: a.common, home: h.common,
+                                                     start: game.startTimeUTC),
+             WinSource.current == .polymarket {
+            game.polymarketAwayPercent = quote.percent
+            game.awayTrend = quote.trend
+          }
+        }
+        let feed = await plays
+        game.localAwayPercent = game.awayPercent(feed: feed)
+        if game.polymarketAwayPercent == nil, let feed, let state = feed.state(), state.homeScore == game.homeTeam.score,
+           state.awayScore == game.awayTeam.score, state.period == game.periodDescriptor?.number {
+          game.awayTrend = feed.awayHistory(homeAnchor: game.marketHomeAnchor)
+        }
+      }
       if let stats = await rail {
         game.awayStats = stats.stats(away: true)
         game.homeStats = stats.stats(away: false)
@@ -356,7 +374,7 @@ actor Feed {
     }
     var details = [Game]()
     await withTaskGroup(of: Game?.self) { group in
-      for id in ids { group.addTask { await self.detail(id) } }
+      for id in ids { group.addTask { await self.detail(id, snapshot: old) } }
       for await g in group { if let g, g.live || g.done { details.append(g) } }
     }
     // Some landing responses omit the situation. Only merge a matching live snapshot.
@@ -371,6 +389,22 @@ actor Feed {
         }
       }
     }
+    let host = Bundle.main.bundleURL.pathExtension != "appex"
+    let key = host ? OddsKey.read() : nil
+    if configuredKey != key {
+      configuredKey = key
+      markets = Pregame(Configuration(apiKey: key, crossCheck: key != nil))
+    }
+    var marketsByID = [Int: Double]()
+    for game in batches.values.joined() where host && !game.live && !game.done &&
+      (picks.contains(game.homeTeam.abbrev) || picks.contains(game.awayTeam.abbrev)) &&
+      (0...1800).contains(game.startTimeUTC.timeIntervalSinceNow) &&
+      old.games[game.id]?.marketHomeAnchor == nil && marketsByID[game.id] == nil {
+      marketsByID[game.id] = await markets.pregameWinProbability(
+        gameId: game.id, homeTeam: old.team(game.homeTeam.abbrev)?.name ?? game.homeTeam.abbrev,
+        awayTeam: old.team(game.awayTeam.abbrev)?.name ?? game.awayTeam.abbrev,
+        startTime: game.startTimeUTC)?.home
+    }
     let rows = await standings
     var s = Snapshot.read()
     guard !Task.isCancelled, !batches.isEmpty || !details.isEmpty || rows?.standings.count == 32
@@ -379,6 +413,7 @@ actor Feed {
     for (c, games) in batches {
       s.schedules[c] = games.map(\.id)
       for var g in games {
+        g.marketHomeAnchor = marketsByID[g.id] ?? s.games[g.id]?.marketHomeAnchor
         if g.done, let pair = archivedShots[String(g.id)], pair.count == 2 {
           g.homeTeam.sog = pair[0]
           g.awayTeam.sog = pair[1]
